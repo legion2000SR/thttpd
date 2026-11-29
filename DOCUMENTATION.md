@@ -999,3 +999,92 @@ Limits:
 - This tests loopback dual-stack operation only. External network, IPv6 scope IDs, operating-system portability, CGI and virtual-host directory mapping require further testing.
 - This does not implement HTTP keep-alive, tasklets or other unfinished features.
 ```
+
+
+## Current release: trusted X-Forwarded-For (29 November 2026)
+
+`proxy_x_forwarded_for=0` is the default. To enable, set
+`proxy_x_forwarded_for=1` and `proxy_trusted_proxies=127.0.0.1/32,::1/128`
+(adjust the trusted CIDRs for your actual proxy network). Both IPv4 and IPv6
+are supported. The parser walks proxy chains right to left, using the first
+untrusted address. Duplicate and malformed headers are ignored for logging.
+Security checks, DDoS limits and CGI REMOTE_ADDR retain the real socket peer.
+Tests: build succeeded, IPv6 forwarded logging succeeded, and untrusted peer
+headers were ignored. Real PHP-FPM/WordPress remain unverified.
+
+
+MULTICORE PREFORK MODE (2026-11-29)
+=================================
+Set workers=4 in thttpd.conf, or use -W 4 after -C to override. The default
+is workers=1, preserving the original single-event-loop behavior. Values 1..64
+are accepted. With workers>1, a supervisor process holds the PID and spawns
+independent event-loop workers sharing the already-bound IPv4/IPv6 listeners.
+SIGTERM/SIGINT to the supervisor terminates the workers. Each child recreates
+its own fdwatch backend (including Linux epoll).
+
+LIMITATIONS: DDoS counters, CGI limits, connection counts and request throttles
+are per worker, NOT aggregate across the service. Use firewall or upstream
+rate limiting for service-wide enforcement. Workers are not automatically
+respawned after crashes; the supervisor exits after all workers exit. The
+process mode does not add pthreads. PHP-FPM and WordPress have not been
+end-to-end tested in this mode. Do not assume production readiness.
+
+
+## 2026-11-29 — Prefork reliability and shared DDoS limits
+
+The `workers=2..64` supervisor now restarts unexpectedly exited HTTP workers,
+retaining listening sockets so replacement workers can accept requests. Restarts
+are rate-limited to 10 in 60 seconds; exceeding this shuts down the group.
+
+DDoS request counts, per-IP active-connection counts and total active
+connections now reside in shared anonymous memory protected by interprocess
+fcntl record locks. The supervisor clears the crashed worker's active counts
+before restarting it. Client identity remains the socket peer address, not
+untrusted X-Forwarded-For data. Per-worker bandwidth throttling and other
+per-worker statistics remain independent; shared limits do not persist across
+full daemon restarts. The lock file is created securely and immediately
+unlinked. The supervisor and workers must run on a POSIX platform with shared
+`mmap` and `fcntl` record locks (tested on Linux).
+
+For example, configure `workers=4`, `ddos_enabled=1`,
+`ddos_max_total_connections=512`, `ddos_max_connections_per_ip=20`,
+and `ddos_max_requests_per_minute=60` in `thttpd.conf`.
+
+## 2026-11-29: HTTP privilege-isolation hardening
+
+- Startup as root requires a non-root target user and an enabled chroot.
+- The supervisor and worker processes abort if any real/effective UID or GID
+  remains zero after privilege dropping.
+- On Linux, `PR_SET_NO_NEW_PRIVS` is mandatory before the prefork supervisor
+  starts workers; a failure aborts startup.
+- A daemon already launched by an unprivileged account can run without chroot.
+- Run the HTTP daemon with a dedicated account and read-only source/document
+  files. Use systemd restrictions appropriate to the deployment.
+- This does not prove the absence of memory corruption, logic flaws or remote
+  code execution. PHP-FPM/WordPress, TLS and stress testing remain outstanding.
+
+
+### Security configuration (current release)
+Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or `chroot=1` in `thttpd.conf`. If launched as root, `chroot=1` and a non-root user are mandatory; for `chroot=0`, launch as the unprivileged user. The old bare `chroot`/`nochroot` flags remain supported. Root worker/supervisor rejection and Linux `no_new_privs` cannot be disabled through configuration; this is deliberate security enforcement. Restart the daemon after changes.
+
+## 2026-11-29: Simplified configuration and deployment
+
+- `thttpd` automatically loads `/etc/thttpd/thttpd.conf`, falling back to
+  `./thttpd.conf`. Missing configuration is a fatal error.
+- `-C FILE` explicitly selects a file; CLI settings override config independent
+  of argument order.
+- `--check-config` validates settings without starting the daemon. It does not
+  verify that a port can be bound or that PHP-FPM/WordPress works.
+- `install-easy.sh` optionally installs the binary, sample configuration and
+  systemd service without overwriting an existing configuration or starting
+  the service. The service runs under a dedicated non-root user.
+- Port and protocol remain mandatory. Existing TLS, PHP-FPM, CGI, proxy, DDoS
+  and worker settings are preserved.
+
+## Portable installer and non-systemd operation
+
+The daemon does not require systemd. `install-easy.sh` now supports
+`--no-systemd` to skip service installation, `--systemd` to require it,
+and automatic detection by default. It never starts the service and
+preserves existing configuration. For manual startup and validation as
+the non-root `thttpd` user, see `INSTALL` under PORTABLE INSTALLATION.

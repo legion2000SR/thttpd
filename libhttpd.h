@@ -92,6 +92,9 @@ typedef struct {
     int initialized;
     httpd_server* hs;
     httpd_sockaddr client_addr;
+    char forwarded_ip[64]; /* verified client for access logs only */
+    int forwarded_ip_valid;
+    int forwarded_header_seen;
     char* read_buf;
     size_t read_size, read_idx, checked_idx;
     int checked_state;

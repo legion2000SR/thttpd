@@ -86,3 +86,6 @@ void fdwatch_logstats( long secs );
 void fdwatch_reset_fd( int fd );
 
 #endif /* _FDWATCH_H_ */
+
+/* Initialize an independent event backend in a prefork child. */
+int fdwatch_after_fork(void);

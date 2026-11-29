@@ -24,6 +24,8 @@ extern int cfg_local_cgi_cpu_seconds;
 extern unsigned long cfg_local_cgi_address_space_bytes;
 extern unsigned long cfg_local_cgi_file_size_bytes;
 extern int cfg_local_cgi_open_files;
+extern int cfg_xff_enabled;
+extern const char *cfg_xff_trusted_proxies;
 extern int cfg_php_enabled;
 extern const char * cfg_php_fpm_socket;
 extern int cfg_php_max_request_seconds;
@@ -56,6 +58,8 @@ int cfg_local_cgi_cpu_seconds = 20;
 unsigned long cfg_local_cgi_address_space_bytes = 268435456UL;
 unsigned long cfg_local_cgi_file_size_bytes = 16777216UL;
 int cfg_local_cgi_open_files = 64;
+int cfg_xff_enabled = 0;
+const char *cfg_xff_trusted_proxies = "";
 int cfg_php_enabled = 1;
 const char * cfg_php_fpm_socket = "/run/php/php-fpm.sock";
 int cfg_php_max_request_seconds = 30;
@@ -79,6 +83,8 @@ static int runtime_setting(const char *key, const char *value) {
     if (!strcmp(key, "local_cgi_address_space_bytes")) { if (errno || !end || *end || n > ULONG_MAX) return -1; cfg_local_cgi_address_space_bytes = (unsigned long)n; return 1; }
     if (!strcmp(key, "local_cgi_file_size_bytes")) { if (errno || !end || *end || n > ULONG_MAX) return -1; cfg_local_cgi_file_size_bytes = (unsigned long)n; return 1; }
     if (!strcmp(key, "local_cgi_open_files")) { if (errno || !end || *end || n > 2147483647ULL) return -1; cfg_local_cgi_open_files = (int)n; return 1; }
+    if (!strcmp(key, "proxy_x_forwarded_for")) { if (errno || !end || *end || n > 1) return -1; cfg_xff_enabled = (int)n; return 1; }
+    if (!strcmp(key, "proxy_trusted_proxies")) { if (strlen(value) > 4096) return -1; cfg_xff_trusted_proxies = strdup(value); return cfg_xff_trusted_proxies ? 1 : -1; }
     if (!strcmp(key, "php_enabled")) { if (errno || !end || *end || n > 1) return -1; cfg_php_enabled = (int)n; return 1; }
     if (!strcmp(key, "php_fpm_socket")) { if (strlen(value) >= 108) return -1; cfg_php_fpm_socket = strdup(value); return cfg_php_fpm_socket ? 1 : -1; }
     if (!strcmp(key, "php_max_request_seconds")) { if (errno || !end || *end || n > 2147483647ULL) return -1; cfg_php_max_request_seconds = (int)n; return 1; }

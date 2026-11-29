@@ -36,6 +36,7 @@
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/mman.h>
 #include <sys/uio.h>
 #include <netinet/tcp.h>
 
@@ -53,6 +54,9 @@
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #define _XOPEN_SOURCE 500
 #include <signal.h>
 
@@ -84,6 +88,9 @@ static char* logfile;
 static char* throttlefile;
 static char* hostname;
 static char* pidfile;
+static int worker_count = 1;
+static volatile sig_atomic_t supervisor_stop = 0;
+static void supervisor_signal(int sig) { (void)sig; supervisor_stop = 1; }
 static char* user;
 static char* charset;
 static char* p3p;
@@ -122,40 +129,103 @@ static int httpd_conn_count;
 #if DDOS_ENABLED
 /* Bounded table; when full, reject unknown clients instead of growing memory. */
 typedef struct { char ip[64]; time_t window, blocked_until; unsigned int requests; } ddos_entry;
-static ddos_entry ddos_ips[DDOS_TRACKED_IPS];
-static ddos_entry* ddos_lookup(const char* ip, time_t now) {
-    int i, free_slot = -1;
+/* Shared across prefork workers; guarded by process-scoped fcntl locks. */
+#define WORKER_SLOTS 64
+typedef struct {
+    ddos_entry entries[DDOS_TRACKED_IPS];
+    unsigned short active[DDOS_TRACKED_IPS][WORKER_SLOTS];
+    unsigned int total[WORKER_SLOTS];
+} ddos_shared;
+static ddos_shared* ddos_state;
+static int ddos_lock_fd = -1;
+static int worker_slot = 0;
+static void ddos_lock(void) {
+    struct flock fl; memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK; fl.l_whence = SEEK_SET;
+    while (fcntl(ddos_lock_fd, F_SETLKW, &fl) < 0)
+        if (errno != EINTR) { perror("ddos lock"); _exit(1); }
+}
+static void ddos_unlock(void) {
+    struct flock fl; memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_UNLCK; fl.l_whence = SEEK_SET;
+    if (fcntl(ddos_lock_fd, F_SETLK, &fl) < 0) { perror("ddos unlock"); _exit(1); }
+}
+static void ddos_init_shared(void) {
+    char path[] = "/tmp/thttpd-ddos-XXXXXX";
+    ddos_lock_fd = mkstemp(path);
+    if (ddos_lock_fd < 0) { perror("ddos lock file"); exit(1); }
+    unlink(path);
+    ddos_state = mmap(NULL, sizeof(*ddos_state), PROT_READ|PROT_WRITE,
+                      MAP_SHARED|MAP_ANONYMOUS, -1, 0);
+    if (ddos_state == MAP_FAILED) { perror("ddos mmap"); exit(1); }
+    memset(ddos_state, 0, sizeof(*ddos_state));
+}
+static void ddos_reset_slot(int slot) {
+    int i;
+    if (!ddos_state) return;
+    ddos_lock();
+    for (i = 0; i < DDOS_TRACKED_IPS; ++i) ddos_state->active[i][slot] = 0;
+    ddos_state->total[slot] = 0;
+    ddos_unlock();
+}
+static int ddos_entry_index(const char* ip, time_t now) {
+    int i, free_slot = -1, j;
     for (i = 0; i < DDOS_TRACKED_IPS; ++i) {
-        if (strcmp(ddos_ips[i].ip, ip) == 0) return &ddos_ips[i];
-        if (free_slot < 0 && (ddos_ips[i].ip[0] == 0 ||
-            (ddos_ips[i].blocked_until <= now && ddos_ips[i].window + 120 < now))) free_slot = i;
+        ddos_entry* e = &ddos_state->entries[i];
+        if (strcmp(e->ip, ip) == 0) return i;
+        if (free_slot < 0 && (e->ip[0] == 0 ||
+            (e->blocked_until <= now && e->window + 120 < now))) {
+            for (j = 0; j < WORKER_SLOTS; ++j)
+                if (ddos_state->active[i][j]) break;
+            if (j == WORKER_SLOTS) free_slot = i;
+        }
     }
-    if (free_slot < 0) return NULL;
-    memset(&ddos_ips[free_slot], 0, sizeof(ddos_ips[free_slot]));
-    snprintf(ddos_ips[free_slot].ip, sizeof(ddos_ips[free_slot].ip), "%s", ip);
-    ddos_ips[free_slot].window = now;
-    return &ddos_ips[free_slot];
+    if (free_slot < 0) return -1;
+    memset(&ddos_state->entries[free_slot], 0, sizeof(ddos_entry));
+    snprintf(ddos_state->entries[free_slot].ip, sizeof(ddos_state->entries[free_slot].ip), "%s", ip);
+    ddos_state->entries[free_slot].window = now;
+    return free_slot;
 }
 static int ddos_reject(httpd_conn* hc, time_t now) {
-    char ip[64];
-    ddos_entry* e;
-    int i, active = 0;
-    snprintf(ip, sizeof ip, "%s", httpd_ntoa(&hc->client_addr));
+    char ip[64]; int idx, j, active = 0; unsigned int total = 0;
+    ddos_entry* e; int reject = 0;
     if (!cfg_ddos_enabled) return 0;
-    e = ddos_lookup(ip, now);
-    if (!e || e->blocked_until > now) return 1;
-    if (now < e->window || now - e->window >= 60) { e->window = now; e->requests = 0; }
-    for (i = 0; i < max_connects; ++i)
-        if (connects[i].conn_state != 0 && connects[i].hc &&
-            strcmp(ip, httpd_ntoa(&connects[i].hc->client_addr)) == 0) ++active;
-    if (active >= DDOS_MAX_CONNECTIONS_PER_IP ||
-        e->requests >= DDOS_MAX_REQUESTS_PER_MINUTE) {
-        e->blocked_until = now + DDOS_TEMPORARY_BLOCK_SECONDS;
-        return 1;
+    snprintf(ip, sizeof ip, "%s", httpd_ntoa(&hc->client_addr));
+    ddos_lock();
+    idx = ddos_entry_index(ip, now);
+    if (idx < 0) { ddos_unlock(); return 1; }
+    e = &ddos_state->entries[idx];
+    for (j = 0; j < WORKER_SLOTS; ++j) {
+        active += ddos_state->active[idx][j];
+        total += ddos_state->total[j];
     }
-    ++e->requests;
-    return 0;
+    if (now < e->window || now - e->window >= 60) { e->window = now; e->requests = 0; }
+    if (e->blocked_until > now || active >= DDOS_MAX_CONNECTIONS_PER_IP ||
+        total >= DDOS_MAX_TOTAL_CONNECTIONS || e->requests >= DDOS_MAX_REQUESTS_PER_MINUTE) {
+        e->blocked_until = now + DDOS_TEMPORARY_BLOCK_SECONDS;
+        reject = 1;
+    } else {
+        ++e->requests;
+        ++ddos_state->active[idx][worker_slot];
+        ++ddos_state->total[worker_slot];
+    }
+    ddos_unlock();
+    return reject;
 }
+static void ddos_release(httpd_conn* hc) {
+    char ip[64]; int i;
+    if (!cfg_ddos_enabled || !ddos_state) return;
+    snprintf(ip, sizeof ip, "%s", httpd_ntoa(&hc->client_addr));
+    ddos_lock();
+    for (i = 0; i < DDOS_TRACKED_IPS; ++i)
+        if (strcmp(ddos_state->entries[i].ip, ip) == 0) {
+            if (ddos_state->active[i][worker_slot]) --ddos_state->active[i][worker_slot];
+            if (ddos_state->total[worker_slot]) --ddos_state->total[worker_slot];
+            break;
+        }
+    ddos_unlock();
+}
+
 #endif
 
 
@@ -179,6 +249,10 @@ static volatile int got_hup, got_usr1, watchdog_flag;
 static void parse_args(int argc, char** argv);
 static void usage(void);
 static void read_config(char* filename);
+static void load_default_config(void);
+static void validate_config(void);
+static int check_config_only = 0;
+static const char* loaded_config = (const char*) 0;
 static void value_required(char* name, char* value);
 static void no_value_required(char* name, char* value);
 static char* e_strdup(char* oldstr);
@@ -387,6 +461,14 @@ int main(int argc, char** argv) {
     /* Handle command-line arguments. */
     parse_args(argc, argv);
 
+    if (check_config_only) {
+        validate_config();
+        printf("Configuration OK: %s\nport=%u protocol=%s workers=%d\n",
+               loaded_config ? loaded_config : "(command line)", (unsigned)port,
+               listen_protocol == 4 ? "ipv4" : listen_protocol == 6 ? "ipv6" : "both", worker_count);
+        return 0;
+    }
+
     /* Read zone info now, in case we chroot(). */
     tzset();
 
@@ -556,7 +638,15 @@ int main(int argc, char** argv) {
     /* Resolve supplementary groups before chroot hides the account database.
      ** Never continue as root with an incomplete privilege transition.
      */
-    if (getuid() == 0) {
+    if (geteuid() == 0) {
+        if (uid == 0 || gid == 0 || !user || !*user) {
+            fprintf(stderr, "refusing to run HTTP workers as root: configure a non-root user\n");
+            exit(1);
+        }
+        if (!do_chroot) {
+            fprintf(stderr, "root startup requires chroot; set chroot in thttpd.conf or start as an unprivileged user\n");
+            exit(1);
+        }
         if (initgroups(user, gid) < 0) {
             syslog(LOG_CRIT, "initgroups - %m");
             exit(1);
@@ -683,7 +773,7 @@ int main(int argc, char** argv) {
     stats_simultaneous = 0;
 
     /* If we're root, try to become someone else. */
-    if (getuid() == 0) {
+    if (geteuid() == 0) {
         /* Supplementary groups were set before chroot. */
         if (setgid(gid) < 0) {
             syslog(LOG_CRIT, "setgid - %m");
@@ -702,10 +792,120 @@ int main(int argc, char** argv) {
             syslog(LOG_CRIT, "privilege drop did not set the requested identity");
             exit(1);
         }
-        /* Check for unnecessary security exposure. */
-        if (!do_chroot)
-            syslog(LOG_WARNING,
-                    "started as root without requesting chroot(), warning only");
+    }
+    /* All HTTP workers and the supervisor must be permanently unprivileged. */
+    if (geteuid() == 0 || getuid() == 0 || getegid() == 0 || getgid() == 0) {
+        fprintf(stderr, "refusing to run HTTP daemon with root credentials\n");
+        exit(1);
+    }
+#ifdef __linux__
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        perror("PR_SET_NO_NEW_PRIVS");
+        exit(1);
+    }
+#endif
+
+    /* Shared DDoS accounting is initialized before workers fork. */
+#if DDOS_ENABLED
+    if (cfg_ddos_enabled) ddos_init_shared();
+#endif
+
+    /* Prefork event-loop workers. The supervisor retains the PID file and
+     * monitors the workers; every child shares the already-bound listeners.
+     * DDoS request and active-connection limits are shared across workers.
+     */
+    if (worker_count > 1) {
+        pid_t *children = calloc((size_t)worker_count, sizeof(*children));
+        int i, alive = 0;
+        if (!children) { perror("calloc workers"); exit(1); }
+        for (i = 0; i < worker_count; ++i) {
+            pid_t child = fork();
+            if (child < 0) { perror("fork worker"); supervisor_stop = 1; break; }
+            if (child == 0) {
+                worker_slot = i;
+                free(children);
+                if (fdwatch_after_fork() < 0) _exit(1);
+                /* Worker CGI children must be reaped by the normal handler. */
+                break;
+            }
+            children[i] = child;
+            ++alive;
+        }
+        if (i == worker_count || supervisor_stop) {
+            int status, shutting_down = supervisor_stop;
+            time_t restart_window = time(NULL);
+            unsigned int restarts = 0;
+            signal(SIGTERM, supervisor_signal);
+            signal(SIGINT, supervisor_signal);
+            signal(SIGUSR1, supervisor_signal);
+            signal(SIGCHLD, SIG_DFL);
+            signal(SIGALRM, SIG_IGN);
+            /* Supervisor retains listeners for crash-restarted workers. */
+            while (alive > 0) {
+                pid_t done;
+                if (supervisor_stop && !shutting_down) shutting_down = 1;
+                if (shutting_down) {
+                    for (i = 0; i < worker_count; ++i)
+                        if (children[i] > 0) kill(children[i], SIGTERM);
+                }
+                done = waitpid(-1, &status, WNOHANG);
+                if (done == 0) {
+                    struct timespec pause_time = { 0, 100000000L };
+                    nanosleep(&pause_time, NULL);
+                    continue;
+                }
+                if (done < 0) {
+                    if (errno == EINTR) continue;
+                    if (errno == ECHILD) break;
+                    perror("waitpid"); break;
+                }
+                for (i = 0; i < worker_count; ++i) {
+                    if (children[i] != done) continue;
+                    children[i] = 0;
+                    --alive;
+#if DDOS_ENABLED
+                    ddos_reset_slot(i);
+#endif
+                    if (!shutting_down) {
+                        time_t now = time(NULL);
+                        if (now - restart_window >= 60) { restart_window = now; restarts = 0; }
+                        if (++restarts > 10) {
+                            syslog(LOG_CRIT, "worker restart limit exceeded; stopping");
+                            shutting_down = 1;
+                        } else {
+                            pid_t child = fork();
+                            if (child == 0) {
+                                worker_slot = i;
+                                free(children);
+                                signal(SIGTERM, handle_term);
+                                signal(SIGINT, handle_term);
+                                signal(SIGCHLD, handle_chld);
+                                signal(SIGALRM, handle_alrm);
+                                signal(SIGUSR1, handle_usr1);
+                                (void) alarm(OCCASIONAL_TIME * 3);
+                                if (fdwatch_after_fork() < 0) _exit(1);
+                                goto worker_event_loop;
+                            }
+                            if (child > 0) {
+                                children[i] = child;
+                                ++alive;
+                                syslog(LOG_WARNING, "restarted worker slot %d pid %ld", i, (long)child);
+                            } else {
+                                syslog(LOG_CRIT, "could not restart worker");
+                                shutting_down = 1;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            free(children);
+            closelog();
+            exit(shutting_down ? 1 : 0);
+        }
+        /* Workers enter their event loop here; restarted workers join here too. */
+worker_event_loop: ;
+        /* Child continues into its own event loop and connection table. */
     }
 
     /* Initialize our connections table. */
@@ -865,6 +1065,7 @@ static void parse_args(int argc, char** argv) {
     hostname = (char*) 0;
     logfile = (char*) 0;
     pidfile = (char*) 0;
+    worker_count = 1;
     user = THTTPD_DEFAULT_USER;
     charset = DEFAULT_CHARSET;
     p3p = "";
@@ -874,14 +1075,37 @@ static void parse_args(int argc, char** argv) {
     do_vhost = THTTPD_DEFAULT_VHOST;
     cgi_pattern = THTTPD_DEFAULT_CGI_PATTERN;
     cgi_limit = THTTPD_DEFAULT_CGI_LIMIT;
+    /* Load configuration first, regardless of where -C occurs.
+     * All command-line switches consistently override file settings. */
+    {
+        int i;
+        const char *explicit_config = (const char*) 0;
+        for (i = 1; i < argc; ++i) {
+            if (strcmp(argv[i], "-C") == 0) {
+                if (i + 1 >= argc) usage();
+                explicit_config = argv[++i];
+            }
+        }
+        if (explicit_config) read_config((char*)explicit_config);
+        else load_default_config();
+    }
     argn = 1;
     while (argn < argc && argv[argn][0] == '-') {
-        if (strcmp(argv[argn], "-V") == 0) {
+        if (strcmp(argv[argn], "--check-config") == 0) {
+            check_config_only = 1;
+        } else if (strcmp(argv[argn], "-V") == 0) {
             (void) printf("%s\n", SERVER_SOFTWARE);
             exit(0);
         } else if (strcmp(argv[argn], "-C") == 0 && argn + 1 < argc) {
             ++argn;
-            read_config(argv[argn]);
+            /* Configuration already loaded before command-line overrides. */
+        } else if (strcmp(argv[argn], "-W") == 0 && argn + 1 < argc) {
+            char *end; long n;
+            ++argn; errno = 0; n = strtol(argv[argn], &end, 10);
+            if (errno || !*argv[argn] || *end || n < 1 || n > 64) {
+                fprintf(stderr, "invalid workers: %s (1..64)\n", argv[argn]); exit(1);
+            }
+            worker_count = (int)n;
         } else if (strcmp(argv[argn], "-p") == 0 && argn + 1 < argc) {
             ++argn;
             {
@@ -957,6 +1181,10 @@ static void parse_args(int argc, char** argv) {
     }
     if (argn != argc)
         usage();
+    validate_config();
+}
+
+static void validate_config(void) {
     if (!port_explicitly_set || !listen_protocol) {
         fprintf(stderr, "port and protocol must both be specified (-p PORT -A ipv4|ipv6|both, or in -C config)\n");
         exit(1);
@@ -971,11 +1199,30 @@ static void parse_args(int argc, char** argv) {
 
 static void usage(void) {
     (void) fprintf(stderr,
-            "usage:  %s [-C configfile] [-p port] [-A ipv4|ipv6|both] [-d dir] [-r|-nor]"
+            "usage:  %s [-C configfile] [-p port] [-A ipv4|ipv6|both] [-W workers] [-d dir] [-r|-nor]"
             " [-dd data_dir] [-s|-nos] [-v|-nov] [-g|-nog] [-u user]"
             " [-c cgipat] [-t throttles] [-h host] [-l logfile] [-i pidfile]"
-            " [-T charset] [-P P3P] [-M maxage] [-V] [-D]\n",
+            " [-T charset] [-P P3P] [-M maxage] [--check-config] [-V] [-D]\n",
             argv0);
+    exit(1);
+}
+
+static void load_default_config(void) {
+    static const char* paths[] = { "/etc/thttpd/thttpd.conf", "./thttpd.conf" };
+    size_t i;
+    for (i = 0; i < sizeof(paths)/sizeof(paths[0]); ++i) {
+        FILE* fp = fopen(paths[i], "r");
+        if (fp) {
+            fclose(fp);
+            read_config((char*)paths[i]);
+            return;
+        }
+        if (errno != ENOENT) {
+            fprintf(stderr, "cannot open configuration %s: %s\n", paths[i], strerror(errno));
+            exit(1);
+        }
+    }
+    fprintf(stderr, "ERROR: thttpd.conf not found. Searched /etc/thttpd/thttpd.conf and ./thttpd.conf. Use -C /path/thttpd.conf\n");
     exit(1);
 }
 
@@ -988,6 +1235,7 @@ static void read_config(char* filename) {
     char* value;
     int runtime_rc;
 
+    loaded_config = filename;
     fp = fopen(filename, "r");
     if (fp == (FILE*) 0) {
         perror(filename);
@@ -1023,6 +1271,14 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "debug") == 0) {
                 no_value_required(name, value);
                 debug = 1;
+            } else if (strcasecmp(name, "workers") == 0) {
+                char *end; long n;
+                value_required(name, value);
+                errno = 0; n = strtol(value, &end, 10);
+                if (errno || !*value || *end || n < 1 || n > 64) {
+                    fprintf(stderr, "invalid workers: %s (1..64)\n", value); exit(1);
+                }
+                worker_count = (int)n;
             } else if (strcasecmp(name, "port") == 0) {
                 value_required(name, value);
                 {
@@ -1043,9 +1299,15 @@ static void read_config(char* filename) {
                 value_required(name, value);
                 dir = e_strdup(value);
             } else if (strcasecmp(name, "chroot") == 0) {
-                no_value_required(name, value);
-                do_chroot = 1;
-                no_symlink_check = 1;
+                /* Accept both legacy bare 'chroot' and explicit chroot=0/1. */
+                if (value == (char*) 0 || !*value || strcasecmp(value, "1") == 0 ||
+                    strcasecmp(value, "yes") == 0 || strcasecmp(value, "true") == 0 ||
+                    strcasecmp(value, "on") == 0) do_chroot = 1;
+                else if (strcasecmp(value, "0") == 0 || strcasecmp(value, "no") == 0 ||
+                         strcasecmp(value, "false") == 0 || strcasecmp(value, "off") == 0)
+                    do_chroot = 0;
+                else { fprintf(stderr, "invalid chroot: %s (use 0 or 1)\n", value); exit(1); }
+                no_symlink_check = do_chroot;
             } else if (strcasecmp(name, "nochroot") == 0) {
                 no_value_required(name, value);
                 do_chroot = 0;
@@ -1427,9 +1689,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
     for (;;) {
         /* Is there room in the connection table? */
         if (num_connects >= max_connects
-#if DDOS_ENABLED
-            || (cfg_ddos_enabled && num_connects >= DDOS_MAX_TOTAL_CONNECTIONS)
-#endif
+
             ) {
             /* Out of connection slots.  Run the timers, then the
              ** existing connections, and maybe we'll free up a slot
@@ -1941,6 +2201,9 @@ static void really_clear_connection(connecttab* c, struct timeval* tvP) {
     stats_bytes += c->hc->bytes_sent;
     if (c->conn_state != CNST_PAUSING)
         fdwatch_del_fd(c->hc->conn_fd);
+#if DDOS_ENABLED
+    ddos_release(c->hc);
+#endif
     httpd_close_conn(c->hc, tvP);
     clear_throttles(c, tvP);
     if (c->linger_timer != (Timer*) 0) {

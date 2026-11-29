@@ -1,0 +1,24 @@
+[Unit]
+Description=thttpd 2.26-L2K web server
+After=network.target
+
+[Service]
+Type=simple
+User=thttpd
+Group=thttpd
+WorkingDirectory=/var/www/thttpd
+ExecStartPre=/usr/local/sbin/thttpd --check-config
+ExecStart=/usr/local/sbin/thttpd -D
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

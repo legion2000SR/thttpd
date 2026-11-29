@@ -248,3 +248,124 @@ For command-line-only startup: ./thttpd -p 8080 -A both -D
 Command-line switches processed after -C override configuration values.
 The 'both' setting requires working IPv4 and IPv6 addresses; choose ipv4
 on IPv4-only hosts. The TLS frontend has its own separate listen settings.
+
+
+TRUSTED X-FORWARDED-FOR (2.26-L2K)
+--------------------------------
+To enable IPv4/IPv6 forwarded client addresses in access logs, add to
+thttpd.conf and restart the daemon:
+
+    proxy_x_forwarded_for=1
+    proxy_trusted_proxies=127.0.0.1/32,::1/128
+
+Replace these example addresses with your own reverse proxy addresses.
+Never trust the entire Internet. Header values are accepted only when the
+connecting socket peer is trusted; the rightmost untrusted address in the
+forwarded chain is used. Duplicate or malformed headers are ignored.
+DDoS restrictions and CGI REMOTE_ADDR continue using the actual socket peer.
+
+
+MULTICORE PREFORK MODE (2026-11-29)
+=================================
+Set workers=4 in thttpd.conf, or use -W 4 after -C to override. The default
+is workers=1, preserving the original single-event-loop behavior. Values 1..64
+are accepted. With workers>1, a supervisor process holds the PID and spawns
+independent event-loop workers sharing the already-bound IPv4/IPv6 listeners.
+SIGTERM/SIGINT to the supervisor terminates the workers. Each child recreates
+its own fdwatch backend (including Linux epoll).
+
+LIMITATIONS: DDoS counters, CGI limits, connection counts and request throttles
+are per worker, NOT aggregate across the service. Use firewall or upstream
+rate limiting for service-wide enforcement. Workers are not automatically
+respawned after crashes; the supervisor exits after all workers exit. The
+process mode does not add pthreads. PHP-FPM and WordPress have not been
+end-to-end tested in this mode. Do not assume production readiness.
+
+
+## 2026-11-29 — Prefork reliability and shared DDoS limits
+
+The `workers=2..64` supervisor now restarts unexpectedly exited HTTP workers,
+retaining listening sockets so replacement workers can accept requests. Restarts
+are rate-limited to 10 in 60 seconds; exceeding this shuts down the group.
+
+DDoS request counts, per-IP active-connection counts and total active
+connections now reside in shared anonymous memory protected by interprocess
+fcntl record locks. The supervisor clears the crashed worker's active counts
+before restarting it. Client identity remains the socket peer address, not
+untrusted X-Forwarded-For data. Per-worker bandwidth throttling and other
+per-worker statistics remain independent; shared limits do not persist across
+full daemon restarts. The lock file is created securely and immediately
+unlinked. The supervisor and workers must run on a POSIX platform with shared
+`mmap` and `fcntl` record locks (tested on Linux).
+
+For example, configure `workers=4`, `ddos_enabled=1`,
+`ddos_max_total_connections=512`, `ddos_max_connections_per_ip=20`,
+and `ddos_max_requests_per_minute=60` in `thttpd.conf`.
+
+SECURITY HARDENING UPDATE (2026-11-29)
+------------------------------------
+The HTTP supervisor and all workers now refuse to run as root. When launched
+as root, thttpd requires a non-root 'user' and enabled chroot; otherwise it
+exits with an error. On Linux PR_SET_NO_NEW_PRIVS is mandatory and failure
+is fatal. For installations that do not use chroot, start the server under
+a dedicated non-root service account, e.g. with systemd User=thttpd and
+Group=thttpd, and use an unprivileged port (>=1024).
+
+Do not make the document root or configuration writable by the daemon user.
+Use separate, restricted permissions for PHP-FPM socket and upload storage.
+No security patch can guarantee immunity from remote compromise. Real PHP-FPM,
+WordPress, TLS, and high-load multiworker regression tests remain outstanding.
+
+
+### Security configuration (current release)
+Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or `chroot=1` in `thttpd.conf`. If launched as root, `chroot=1` and a non-root user are mandatory; for `chroot=0`, launch as the unprivileged user. The old bare `chroot`/`nochroot` flags remain supported. Root worker/supervisor rejection and Linux `no_new_privs` cannot be disabled through configuration; this is deliberate security enforcement. Restart the daemon after changes.
+
+EASY INSTALLATION (2.26-L2K)
+============================
+Build prerequisites on Debian/Ubuntu: sudo apt install build-essential
+Then run:
+    ./configure
+    make -j"$(nproc)"
+    sudo ./install-easy.sh
+
+The installer creates a dedicated non-root account if missing, installs the
+binary, copies a safe example configuration only if no existing configuration
+exists, creates a document root, and installs a systemd service. It DOES NOT
+automatically start or enable the daemon. The installed sample uses port 8080,
+IPv4, chroot=0, and PHP disabled. The service runs as an unprivileged account.
+
+Review /etc/thttpd/thttpd.conf, then:
+    sudo -u thttpd /usr/local/sbin/thttpd --check-config
+    sudo systemctl enable --now thttpd
+    sudo systemctl status thttpd
+    sudo journalctl -u thttpd -e
+
+The daemon searches /etc/thttpd/thttpd.conf and then ./thttpd.conf. A missing
+file is a fatal error. -C selects a specific file; command-line options always
+override it. --check-config parses and validates settings without binding ports.
+For development: ./thttpd -C ./thttpd.conf -D
+
+TLS, PHP-FPM, CGI, reverse-proxy and DDoS options remain in thttpd.conf.
+The installer does not provision PHP-FPM or certificates. Check compatibility
+and permissions before enabling these features. The server is not security-
+certified and PHP-FPM/WordPress end-to-end operation remains unverified.
+
+PORTABLE INSTALLATION (SYSTEMD OPTIONAL)
+=======================================
+The daemon has no systemd dependency. `install-easy.sh` now detects whether
+systemd is running and skips unit installation if not. To explicitly skip
+service integration, use:
+
+    sudo ./install-easy.sh --no-systemd
+
+To require systemd integration, use `sudo ./install-easy.sh --systemd`.
+Neither mode starts or enables the daemon. An existing thttpd.conf is kept.
+
+On non-systemd Linux systems, validate and launch under the non-root account:
+
+    su -s /bin/sh thttpd -c '/usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf --check-config'
+    su -s /bin/sh thttpd -c '/usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf -D'
+
+Remove `-D` for daemon/background mode. Configure your preferred init system
+(OpenRC, SysVinit, runit, etc.) separately if you want automatic startup.
+Use an unprivileged listening port (e.g. 8080) with this installation.

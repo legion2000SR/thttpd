@@ -88,6 +88,8 @@
 #endif
 
 #include "libhttpd.h"
+#include "runtime_settings.h"
+#include "proxy_xff.h"
 #include "mmc.h"
 #include "timers.h"
 #include "match.h"
@@ -1606,6 +1608,9 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     hc->hs = hs;
     (void) memset(&hc->client_addr, 0, sizeof(hc->client_addr));
     (void) memmove(&hc->client_addr, &sa, sockaddr_len(&sa));
+    hc->forwarded_ip_valid = 0;
+    hc->forwarded_header_seen = 0;
+    hc->forwarded_ip[0] = '\0';
     hc->read_idx = 0;
     hc->checked_idx = 0;
     hc->checked_state = CHST_FIRSTWORD;
@@ -1972,6 +1977,11 @@ int httpd_parse_request(httpd_conn* hc) {
                     httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
                     return -1;
                 }
+            }
+            if (strncasecmp(buf, "X-Forwarded-For:", 16) == 0) {
+                cp = &buf[16]; cp += strspn(cp, " \t");
+                if (hc->forwarded_header_seen++) hc->forwarded_ip_valid = 0;
+                else xff_apply(hc, cp);
             }
             if (strncasecmp(buf, "Transfer-Encoding:", 18) == 0) {
                 saw_transfer_encoding = 1;
@@ -3812,7 +3822,7 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
         /* And write the log entry. */
         (void) fprintf(hc->hs->logfp,
                 "%.80s - %.80s [%s] \"%.80s %.300s %.80s\" %d %s \"%.200s\" \"%.200s\"\n",
-                httpd_ntoa(&hc->client_addr), ru, date,
+                (hc->forwarded_ip_valid ? hc->forwarded_ip : httpd_ntoa(&hc->client_addr)), ru, date,
                 httpd_method_str(hc->method), url, hc->protocol, hc->status,
                 bytes, hc->referrer, hc->useragent);
 #ifdef FLUSH_LOG_EVERY_TIME
@@ -3821,7 +3831,7 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
     } else
         syslog(LOG_INFO,
                 "%.80s - %.80s \"%.80s %.200s %.80s\" %d %s \"%.200s\" \"%.200s\"",
-                httpd_ntoa(&hc->client_addr), ru, httpd_method_str(hc->method),
+                (hc->forwarded_ip_valid ? hc->forwarded_ip : httpd_ntoa(&hc->client_addr)), ru, httpd_method_str(hc->method),
                 url, hc->protocol, hc->status, bytes, hc->referrer,
                 hc->useragent);
 }

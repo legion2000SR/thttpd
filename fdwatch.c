@@ -1070,3 +1070,18 @@ select_reset_fd( int fd )
 # endif /* HAVE_DEVPOLL */
 
 #endif /* HAVE_KQUEUE */
+
+/* Recreate the event backend after prefork. Linux epoll instances must not
+ * be shared by independent worker event loops. Call before registering fds. */
+int fdwatch_after_fork(void)
+{
+#ifdef HAVE_EPOLL
+    close(ep_fd);
+    free(ep_events);
+    free(epoll_rs2idx);
+    free(epoll_idx2rs);
+#endif
+    free(fd_rw);
+    free(fd_data);
+    return fdwatch_get_nfiles();
+}
