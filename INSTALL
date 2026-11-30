@@ -392,3 +392,10 @@ script paths. The response is buffered up to 8 MiB before forwarding.
 These measures do not replace an external security audit or real PHP-FPM and
 WordPress integration tests. Keep the service unprivileged and do not deploy
 this experimental build directly to an untrusted network without testing.
+
+STARTUP ERRORS
+--------------
+If started as root with chroot=0, thttpd now prints an error before
+backgrounding and exits with status 1. Either set chroot=1 and a non-root
+user in thttpd.conf, or start as a non-root account with chroot=0.
+Use `./thttpd -C ./thttpd.conf -D` to diagnose other startup failures.

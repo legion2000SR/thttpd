@@ -575,6 +575,24 @@ int main(int argc, char** argv) {
     if (cwd[strlen(cwd) - 1] != '/')
         (void) strcat(cwd, "/");
 
+    /* Fail visibly before daemonization closes stderr. In particular, root
+     * privilege/chroot violations must never cause a silent background exit.
+     * Keep the checks below as defence in depth. */
+    if (geteuid() == 0) {
+        if (uid == 0 || gid == 0 || !user || !*user) {
+            fprintf(stderr, "%s: ERROR: refusing root HTTP workers; set user to a non-root account in thttpd.conf\n", argv0);
+            return 1;
+        }
+        if (!do_chroot) {
+            fprintf(stderr, "%s: ERROR: root startup requires chroot=1 in thttpd.conf. "
+                    "Alternatively launch thttpd as a non-root account with chroot=0.\n", argv0);
+            return 1;
+        }
+    } else if (getuid() == 0 || getgid() == 0 || getegid() == 0) {
+        fprintf(stderr, "%s: ERROR: refusing mixed root/non-root credentials\n", argv0);
+        return 1;
+    }
+
     if (!debug) {
         /* We're not going to use stdin stdout or stderr from here on, so close
          ** them to save file descriptors.

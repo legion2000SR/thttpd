@@ -111,3 +111,8 @@ Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or 
   - Build verified with ./configure --disable-dependency-tracking && make -j2.
   - Full parser fuzzing, real PHP-FPM, WordPress, and multicore stress tests
     remain unverified; this is NOT a production security certification.
+
+2026-11-30  Startup diagnostics
+  * Validate root/chroot and mixed-identity safety requirements before daemonizing.
+  * Print actionable errors to stderr and return nonzero on unsafe startup.
+  * Retain existing post-daemonization privilege checks as defense in depth.

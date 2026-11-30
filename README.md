@@ -1125,3 +1125,10 @@ not proof that all outstanding security issues have been resolved.
 **Unverified:** HTTP parser fuzzing, multiprocess stress and shared-counter
 race testing, CGI filesystem confinement, actual PHP-FPM/WordPress execution,
 and comprehensive static/sanitizer analysis. Production security is not certified.
+
+## Startup diagnostics (2026-11-30)
+
+The daemon checks root/chroot requirements before entering the background. For
+example, launching as root with `chroot=0` now prints an actionable ERROR to
+stderr and exits with status 1. Configure `chroot=1` and a non-root `user`, or
+run as a non-root account with `chroot=0`. Use `-D` for foreground diagnostics.
