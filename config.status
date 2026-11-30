@@ -433,7 +433,7 @@ Copyright (C) 2023 Free Software Foundation, Inc.
 This config.status script is free software; the Free Software Foundation
 gives unlimited permission to copy, distribute and modify it."
 
-ac_pwd='/mnt/data/thttpd-fastcgi-repair'
+ac_pwd='/mnt/data/openssh_port_commit/thttpd-2.26-L2K'
 srcdir='.'
 INSTALL='/usr/bin/install -c'
 MKDIR_P='/usr/bin/mkdir -p'
@@ -951,12 +951,12 @@ S["mkdir_p"]="$(MKDIR_P)"
 S["MKDIR_P"]="/usr/bin/mkdir -p"
 S["INSTALL_STRIP_PROGRAM"]="$(install_sh) -c -s"
 S["STRIP"]="strip"
-S["install_sh"]="${SHELL} /mnt/data/thttpd-fastcgi-repair/build-aux/install-sh"
-S["MAKEINFO"]="${SHELL} '/mnt/data/thttpd-fastcgi-repair/build-aux/missing' makeinfo"
-S["AUTOHEADER"]="${SHELL} '/mnt/data/thttpd-fastcgi-repair/build-aux/missing' autoheader"
-S["AUTOMAKE"]="${SHELL} '/mnt/data/thttpd-fastcgi-repair/build-aux/missing' automake-1.17"
-S["AUTOCONF"]="${SHELL} '/mnt/data/thttpd-fastcgi-repair/build-aux/missing' autoconf"
-S["ACLOCAL"]="${SHELL} '/mnt/data/thttpd-fastcgi-repair/build-aux/missing' aclocal-1.17"
+S["install_sh"]="${SHELL} /mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/install-sh"
+S["MAKEINFO"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' makeinfo"
+S["AUTOHEADER"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' autoheader"
+S["AUTOMAKE"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' automake-1.17"
+S["AUTOCONF"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' autoconf"
+S["ACLOCAL"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' aclocal-1.17"
 S["VERSION"]="2.26-L2K"
 S["PACKAGE"]="thttpd"
 S["CYGPATH_W"]="echo"
@@ -1045,6 +1045,14 @@ fi # test -n "$CONFIG_FILES"
 if test -n "$CONFIG_HEADERS"; then
 cat >"$ac_tmp/defines.awk" <<\_ACAWK ||
 BEGIN {
+D["PACKAGE_NAME"]=" \"thttpd\""
+D["PACKAGE_TARNAME"]=" \"thttpd\""
+D["PACKAGE_VERSION"]=" \"2.26-L2K\""
+D["PACKAGE_STRING"]=" \"thttpd 2.26-L2K\""
+D["PACKAGE_BUGREPORT"]=" \"thttpd\""
+D["PACKAGE_URL"]=" \"\""
+D["PACKAGE"]=" \"thttpd\""
+D["VERSION"]=" \"2.26-L2K\""
 D["HAVE_STDIO_H"]=" 1"
 D["HAVE_STDLIB_H"]=" 1"
 D["HAVE_STRING_H"]=" 1"

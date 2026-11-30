@@ -110,8 +110,8 @@ libhttpd.o: libhttpd.c /usr/include/stdc-predef.h config.h autoconf.h \
  /usr/include/x86_64-linux-gnu/sys/resource.h \
  /usr/include/x86_64-linux-gnu/bits/resource.h \
  /usr/include/x86_64-linux-gnu/bits/types/struct_rusage.h \
- local_security_config.h php_config.h php_fastcgi.h \
- /usr/include/x86_64-linux-gnu/sys/socket.h \
+ local_security_config.h thttpd_settings.h runtime_settings.h \
+ php_config.h php_fastcgi.h /usr/include/x86_64-linux-gnu/sys/socket.h \
  /usr/include/x86_64-linux-gnu/bits/types/struct_iovec.h \
  /usr/include/x86_64-linux-gnu/bits/socket.h \
  /usr/include/x86_64-linux-gnu/bits/socket_type.h \
@@ -134,8 +134,8 @@ libhttpd.o: libhttpd.c /usr/include/stdc-predef.h config.h autoconf.h \
  /usr/include/x86_64-linux-gnu/bits/dirent_ext.h libhttpd.h \
  /usr/include/netinet/in.h /usr/include/x86_64-linux-gnu/bits/in.h \
  /usr/include/arpa/inet.h /usr/include/netdb.h /usr/include/rpc/netdb.h \
- /usr/include/x86_64-linux-gnu/bits/netdb.h mmc.h timers.h match.h \
- tdate_parse.h mime_encodings.h mime_types.h
+ /usr/include/x86_64-linux-gnu/bits/netdb.h proxy_xff.h mmc.h timers.h \
+ match.h tdate_parse.h mime_encodings.h mime_types.h
 /usr/include/stdc-predef.h:
 config.h:
 autoconf.h:
@@ -273,6 +273,8 @@ version.h:
 /usr/include/x86_64-linux-gnu/bits/resource.h:
 /usr/include/x86_64-linux-gnu/bits/types/struct_rusage.h:
 local_security_config.h:
+thttpd_settings.h:
+runtime_settings.h:
 php_config.h:
 php_fastcgi.h:
 /usr/include/x86_64-linux-gnu/sys/socket.h:
@@ -310,6 +312,7 @@ libhttpd.h:
 /usr/include/netdb.h:
 /usr/include/rpc/netdb.h:
 /usr/include/x86_64-linux-gnu/bits/netdb.h:
+proxy_xff.h:
 mmc.h:
 timers.h:
 match.h:

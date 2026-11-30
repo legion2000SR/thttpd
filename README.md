@@ -1139,3 +1139,35 @@ Startup validation: ./thttpd --check-config reports effective chroot and user. D
 lock file are now initialized before chroot and privilege drop, rather than
 requiring a writable /tmp directory inside the document root. Startup lock
 creation errors remain visible on stderr before daemonization.
+
+## Process titles (OpenSSH-style, Linux)
+
+The master and prefork workers rewrite their process titles so `ps aux` and
+`ps -ef` show `thttpd: master process (port N)` and
+`thttpd: worker process N`. Replacement workers retain their slot numbers.
+When `workers=1`, the single HTTP process is named `thttpd: worker process 1`.
+This implementation relocates argv and environment strings before overwriting
+the original process title storage and uses Linux `PR_SET_NAME` for the short
+kernel process name. On non-Linux systems, process titles are unchanged.
+Process names are informational and do not alter privileges or security.
+
+Tested on Linux with three workers, chroot and non-root privilege drop; all
+four process titles appeared in `ps`, and an HTTP request succeeded.
+
+### Process names in `ps aux` (Linux)
+
+With `workers=4` and `port=8080`, the prefork supervisor and workers use
+OpenSSH-style process titles:
+
+```
+thttpd: ./thttpd [listener:8080]
+thttpd: worker [privsep:8080]
+thttpd: worker [privsep:8080]
+thttpd: worker [privsep:8080]
+thttpd: worker [privsep:8080]
+```
+
+The port is taken from the effective configuration. Worker restarts preserve the
+same title. `[privsep]` describes the unprivileged HTTP workers; it does not
+indicate that a separate privileged helper is present. The displayed UNIX user
+is determined by actual process credentials, not the process title.

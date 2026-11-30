@@ -318,16 +318,16 @@ am__distuninstallcheck_listfiles = $(distuninstallcheck_listfiles) \
 distcleancheck_listfiles = \
   find . \( -type f -a \! \
             \( -name .nfs* -o -name .smb* -o -name .__afs* \) \) -print
-ACLOCAL = ${SHELL} '/mnt/data/security_final/thttpd-2.26-L2K/build-aux/missing' aclocal-1.17
+ACLOCAL = ${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' aclocal-1.17
 AMTAR = $${TAR-tar}
 AM_DEFAULT_VERBOSITY = 1
 AR = ar
-AUTOCONF = ${SHELL} '/mnt/data/security_final/thttpd-2.26-L2K/build-aux/missing' autoconf
-AUTOHEADER = ${SHELL} '/mnt/data/security_final/thttpd-2.26-L2K/build-aux/missing' autoheader
-AUTOMAKE = ${SHELL} '/mnt/data/security_final/thttpd-2.26-L2K/build-aux/missing' automake-1.17
+AUTOCONF = ${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' autoconf
+AUTOHEADER = ${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' autoheader
+AUTOMAKE = ${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' automake-1.17
 AWK = mawk
 CC = gcc
-CCDEPMODE = depmode=none
+CCDEPMODE = depmode=gcc3
 CFLAGS = -g -O2
 CPP = gcc -E
 CPPFLAGS = 
@@ -335,7 +335,7 @@ CSCOPE = cscope
 CTAGS = ctags
 CXX = g++
 CXXCPP = g++ -E
-CXXDEPMODE = depmode=none
+CXXDEPMODE = depmode=gcc3
 CXXFLAGS = -g -O2
 CYGPATH_W = echo
 DEFS = -DHAVE_CONFIG_H
@@ -366,7 +366,7 @@ LIPO =
 LN_S = ln -s
 LTLIBOBJS = 
 LT_SYS_LIBRARY_PATH = 
-MAKEINFO = ${SHELL} '/mnt/data/security_final/thttpd-2.26-L2K/build-aux/missing' makeinfo
+MAKEINFO = ${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' makeinfo
 MANIFEST_TOOL = :
 MKDIR_P = /usr/bin/mkdir -p
 NM = /usr/bin/nm -B
@@ -389,10 +389,10 @@ SET_MAKE =
 SHELL = /bin/bash
 STRIP = strip
 VERSION = 2.26-L2K
-abs_builddir = /mnt/data/security_final/thttpd-2.26-L2K
-abs_srcdir = /mnt/data/security_final/thttpd-2.26-L2K
-abs_top_builddir = /mnt/data/security_final/thttpd-2.26-L2K
-abs_top_srcdir = /mnt/data/security_final/thttpd-2.26-L2K
+abs_builddir = /mnt/data/openssh_port_commit/thttpd-2.26-L2K
+abs_srcdir = /mnt/data/openssh_port_commit/thttpd-2.26-L2K
+abs_top_builddir = /mnt/data/openssh_port_commit/thttpd-2.26-L2K
+abs_top_srcdir = /mnt/data/openssh_port_commit/thttpd-2.26-L2K
 ac_ct_AR = ar
 ac_ct_CC = gcc
 ac_ct_CXX = g++
@@ -424,7 +424,7 @@ host_vendor = pc
 htmldir = ${docdir}
 includedir = ${prefix}/include
 infodir = ${datarootdir}/info
-install_sh = ${SHELL} /mnt/data/security_final/thttpd-2.26-L2K/build-aux/install-sh
+install_sh = ${SHELL} /mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/install-sh
 libdir = ${exec_prefix}/lib
 libexecdir = ${exec_prefix}/libexec
 localedir = ${datarootdir}/locale
@@ -576,14 +576,14 @@ mostlyclean-compile:
 distclean-compile:
 	-rm -f *.tab.c
 
-#include ./$(DEPDIR)/fdwatch.Po # am--include-marker
-#include ./$(DEPDIR)/libhttpd.Po # am--include-marker
-#include ./$(DEPDIR)/match.Po # am--include-marker
-#include ./$(DEPDIR)/mmc.Po # am--include-marker
-#include ./$(DEPDIR)/tdate_parse.Po # am--include-marker
-#include ./$(DEPDIR)/thttpd.Po # am--include-marker
-#include ./$(DEPDIR)/timers.Po # am--include-marker
-#include ./$(DEPDIR)/tls_frontend.Po # am--include-marker
+include ./$(DEPDIR)/fdwatch.Po # am--include-marker
+include ./$(DEPDIR)/libhttpd.Po # am--include-marker
+include ./$(DEPDIR)/match.Po # am--include-marker
+include ./$(DEPDIR)/mmc.Po # am--include-marker
+include ./$(DEPDIR)/tdate_parse.Po # am--include-marker
+include ./$(DEPDIR)/thttpd.Po # am--include-marker
+include ./$(DEPDIR)/timers.Po # am--include-marker
+include ./$(DEPDIR)/tls_frontend.Po # am--include-marker
 
 $(am__depfiles_remade):
 	@$(MKDIR_P) $(@D)
@@ -592,25 +592,25 @@ $(am__depfiles_remade):
 am--depfiles: $(am__depfiles_remade)
 
 .c.o:
-#	$(AM_V_CC)$(COMPILE) -MT $@ -MD -MP -MF $(DEPDIR)/$*.Tpo -c -o $@ $<
-#	$(AM_V_at)$(am__mv) $(DEPDIR)/$*.Tpo $(DEPDIR)/$*.Po
-#	$(AM_V_CC)source='$<' object='$@' libtool=no 
-#	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) 
-	$(AM_V_CC)$(COMPILE) -c -o $@ $<
+	$(AM_V_CC)$(COMPILE) -MT $@ -MD -MP -MF $(DEPDIR)/$*.Tpo -c -o $@ $<
+	$(AM_V_at)$(am__mv) $(DEPDIR)/$*.Tpo $(DEPDIR)/$*.Po
+#	$(AM_V_CC)source='$<' object='$@' libtool=no \
+#	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) \
+#	$(AM_V_CC_no)$(COMPILE) -c -o $@ $<
 
 .c.obj:
-#	$(AM_V_CC)$(COMPILE) -MT $@ -MD -MP -MF $(DEPDIR)/$*.Tpo -c -o $@ `$(CYGPATH_W) '$<'`
-#	$(AM_V_at)$(am__mv) $(DEPDIR)/$*.Tpo $(DEPDIR)/$*.Po
-#	$(AM_V_CC)source='$<' object='$@' libtool=no 
-#	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) 
-	$(AM_V_CC)$(COMPILE) -c -o $@ `$(CYGPATH_W) '$<'`
+	$(AM_V_CC)$(COMPILE) -MT $@ -MD -MP -MF $(DEPDIR)/$*.Tpo -c -o $@ `$(CYGPATH_W) '$<'`
+	$(AM_V_at)$(am__mv) $(DEPDIR)/$*.Tpo $(DEPDIR)/$*.Po
+#	$(AM_V_CC)source='$<' object='$@' libtool=no \
+#	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) \
+#	$(AM_V_CC_no)$(COMPILE) -c -o $@ `$(CYGPATH_W) '$<'`
 
 .c.lo:
-#	$(AM_V_CC)$(LTCOMPILE) -MT $@ -MD -MP -MF $(DEPDIR)/$*.Tpo -c -o $@ $<
-#	$(AM_V_at)$(am__mv) $(DEPDIR)/$*.Tpo $(DEPDIR)/$*.Plo
-#	$(AM_V_CC)source='$<' object='$@' libtool=yes 
-#	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) 
-	$(AM_V_CC)$(LTCOMPILE) -c -o $@ $<
+	$(AM_V_CC)$(LTCOMPILE) -MT $@ -MD -MP -MF $(DEPDIR)/$*.Tpo -c -o $@ $<
+	$(AM_V_at)$(am__mv) $(DEPDIR)/$*.Tpo $(DEPDIR)/$*.Plo
+#	$(AM_V_CC)source='$<' object='$@' libtool=yes \
+#	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) \
+#	$(AM_V_CC_no)$(LTCOMPILE) -c -o $@ $<
 
 mostlyclean-libtool:
 	-rm -f *.lo

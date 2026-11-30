@@ -126,3 +126,15 @@ creation errors remain visible on stderr before daemonization.
 2026-11-30 Documentation consolidation
   * Rename unified DOCUMENTATION.md to README.md without dropping its sections.
   * Remove DOCUMENTATION.md and update references in INSTALL and ChangeLog.
+
+2026-11-30  OpenSSH-style process titles
+  - Add Linux process title rewriting for master and prefork workers.
+  - Label restarted workers with their original slot number.
+  - Preserve argv and environment strings before changing process titles.
+  - Document the feature in README.md.
+
+2026-11-30: OpenSSH-style process titles with effective listening port
+- Prefork supervisor displays `thttpd: <executable> [listener:PORT]`.
+- HTTP workers, including respawned workers, display `thttpd: worker [privsep:PORT]`.
+- Single-worker mode uses the same worker title. PORT is the effective configured port.
+- Labels describe process roles only; they do not imply a separate privileged helper.

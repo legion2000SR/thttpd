@@ -406,3 +406,11 @@ Before startup, run ./thttpd --check-config and verify chroot=1 when starting as
 lock file are now initialized before chroot and privilege drop, rather than
 requiring a writable /tmp directory inside the document root. Startup lock
 creation errors remain visible on stderr before daemonization.
+
+Process names on Linux:
+  ps aux | grep '[t]httpd:'
+The master and prefork workers are labelled individually. See README.md.
+
+Process display: on Linux, `ps aux | grep '[t]httpd:'` shows OpenSSH-style
+`[listener:PORT]` and `[privsep:PORT]` titles after startup. The configured
+port is shown automatically; no extra configuration is required.

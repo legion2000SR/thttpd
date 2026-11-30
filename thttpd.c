@@ -54,6 +54,7 @@
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
+#include <stdarg.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -69,6 +70,75 @@
 #ifndef SHUT_WR
 #define SHUT_WR 1
 #endif
+
+/* OpenSSH-style process titles: preserve the original argv/environ area,
+ * move argument and environment strings before overwriting it, and update
+ * the short Linux comm name as a fallback for process monitors.
+ * No additional privilege or helper process is required. */
+extern char **environ;
+static char *title_area;
+static size_t title_capacity;
+static void
+thttpd_title_init(int argc, char **argv)
+{
+#ifdef __linux__
+    char *end;
+    char **env_copy;
+    int i, count = 0;
+    if (argc < 1 || !argv || !argv[0]) return;
+    title_area = argv[0];
+    end = title_area + strlen(title_area) + 1;
+    /* Only claim contiguous kernel argv and environment string storage. */
+    for (i = 1; i < argc; ++i) {
+        if (!argv[i] || argv[i] != end) break;
+        end += strlen(argv[i]) + 1;
+    }
+    while (environ && environ[count]) ++count;
+    if (environ && count && environ[0] == end) {
+        for (i = 0; i < count && environ[i] == end; ++i)
+            end += strlen(environ[i]) + 1;
+    }
+    title_capacity = (size_t)(end - title_area);
+    /* Preserve argv and environ before any process title update. */
+    for (i = 0; i < argc; ++i) {
+        char *copy;
+        if (!argv[i]) continue;
+        copy = strdup(argv[i]);
+        if (!copy) { title_capacity = 0; return; }
+        argv[i] = copy;
+    }
+    env_copy = calloc((size_t)count + 1, sizeof(*env_copy));
+    if (!env_copy) { title_capacity = 0; return; }
+    for (i = 0; i < count; ++i) {
+        env_copy[i] = strdup(environ[i]);
+        if (!env_copy[i]) { title_capacity = 0; return; }
+    }
+    environ = env_copy;
+#else
+    (void)argc; (void)argv;
+#endif
+}
+static void
+thttpd_set_title(const char *format, ...)
+{
+#ifdef __linux__
+    char label[160], short_name[16];
+    va_list args;
+    size_t n;
+    va_start(args, format);
+    vsnprintf(label, sizeof(label), format, args);
+    va_end(args);
+    snprintf(short_name, sizeof(short_name), "%.15s", label);
+    (void)prctl(PR_SET_NAME, short_name, 0, 0, 0);
+    if (!title_area || !title_capacity) return;
+    n = strlen(label);
+    if (n >= title_capacity) n = title_capacity - 1;
+    memset(title_area, 0, title_capacity);
+    memcpy(title_area, label, n);
+#else
+    (void)format;
+#endif
+}
 
 static char* argv0;
 static int debug;
@@ -449,6 +519,7 @@ int main(int argc, char** argv) {
     int gotv4, gotv6;
     struct timeval tv;
 
+    thttpd_title_init(argc, argv);
     argv0 = argv[0];
 
     cp = strrchr(argv0, '/');
@@ -839,6 +910,7 @@ int main(int argc, char** argv) {
      * DDoS request and active-connection limits are shared across workers.
      */
     if (worker_count > 1) {
+        thttpd_set_title("thttpd: %s [listener:%u]", argv0, (unsigned)port);
         pid_t *children = calloc((size_t)worker_count, sizeof(*children));
         int i, alive = 0;
         if (!children) { perror("calloc workers"); exit(1); }
@@ -847,6 +919,7 @@ int main(int argc, char** argv) {
             if (child < 0) { perror("fork worker"); supervisor_stop = 1; break; }
             if (child == 0) {
                 worker_slot = i;
+                thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
                 free(children);
                 if (fdwatch_after_fork() < 0) _exit(1);
                 /* Worker CGI children must be reaped by the normal handler. */
@@ -900,6 +973,7 @@ int main(int argc, char** argv) {
                             pid_t child = fork();
                             if (child == 0) {
                                 worker_slot = i;
+                                thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
                                 free(children);
                                 signal(SIGTERM, handle_term);
                                 signal(SIGINT, handle_term);
@@ -931,6 +1005,9 @@ int main(int argc, char** argv) {
 worker_event_loop: ;
         /* Child continues into its own event loop and connection table. */
     }
+
+    if (worker_count == 1)
+        thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
 
     /* Initialize our connections table. */
     connects = NEW( connecttab, max_connects );
