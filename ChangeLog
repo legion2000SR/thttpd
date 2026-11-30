@@ -1,3 +1,8 @@
+2026-11-30 Security hardening (incremental)
+- htpasswd: validate username length and characters; remove shell command execution; use atomic same-directory temporary-file replacement and preserve permissions.
+- PHP-FPM: canonicalize SCRIPT_FILENAME and require a regular script file.
+- Additional parser fuzzing, chroot boundary checks, worker race tests, and real PHP-FPM/WordPress testing remain outstanding.
+
 thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
 =================================================================
 2026-11-29: Optional multicore prefork HTTP workers
@@ -75,3 +80,34 @@ Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or 
   * Preserved optional unit installation and existing configuration handling.
   * Documented non-systemd startup in INSTALL and DOCUMENTATION.md.
   * No daemon networking or security code changes.
+
+2026-11-30  Security follow-up (incremental)
+  * FastCGI bridge rejects symlinked PHP entrypoint files (lstat before realpath).
+  * Validates FastCGI record reserved byte and END_REQUEST record size.
+  * Requires FastCGI END_REQUEST protocolStatus == FCGI_REQUEST_COMPLETE.
+  * Verified compilation and direct mock FastCGI bridge tests (normal response,
+    nonzero protocol status, symlink entrypoint rejection).
+  * Still outstanding: HTTP parser fuzzing, full symlinked-directory containment,
+    partial-response failure semantics, multiprocess shared-accounting stress,
+    CGI isolation and real PHP-FPM/WordPress tests.
+
+2026-11-30 - FastCGI response atomicity hardening
+  * Buffer up to 8 MiB of PHP-FPM CGI output until FastCGI END_REQUEST
+    confirms successful protocol completion. A failed or truncated backend
+    response now produces a clean 502 instead of leaking partial output.
+  * Enforce a bounded response buffer to avoid unbounded CGI memory growth.
+  * Verified with a mock Unix-socket FastCGI backend: valid completion
+    returned PHP-style content; nonzero protocol status returned only 502.
+  * LIMITATION: This buffers full CGI output in memory (8 MiB maximum),
+    so large PHP responses fail rather than stream. Real PHP-FPM, WordPress,
+    parser fuzzing, CGI isolation, and multiprocess stress tests are NOT done.
+
+2026-11-30  FastCGI response and parameter validation hardening
+  - Reject control characters in PHP script path before FastCGI parameter encoding.
+  - Avoid forwarding duplicate GATEWAY_INTERFACE parameters to PHP-FPM.
+  - Validate that a completed FastCGI response contains a CGI header terminator
+    within the first 16 KiB; malformed responses now produce a 502.
+  - Keep the existing 8 MiB atomic-response cap and bounded socket path copy.
+  - Build verified with ./configure --disable-dependency-tracking && make -j2.
+  - Full parser fuzzing, real PHP-FPM, WordPress, and multicore stress tests
+    remain unverified; this is NOT a production security certification.

@@ -11,6 +11,8 @@
 #include "config.h"
 
 #include <sys/types.h>
+#include <sys/stat.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <signal.h>
@@ -34,6 +36,7 @@ static char * strd(char *s) {
     char *d;
 
     d = (char *) malloc(strlen(s) + 1);
+    if (!d) { perror("malloc"); exit(1); }
     strcpy(d, s);
     return (d);
 }
@@ -115,7 +118,9 @@ static void add_password(char* user, FILE* f) {
     char salt[3];
 
     if (!isatty(fileno(stdin))) {
-        (void) fgets(pass, sizeof(pass), stdin);
+        if (!fgets(pass, sizeof(pass), stdin) || !pass[0]) {
+            fprintf(stderr, "Password input missing.\n"); exit(1);
+        }
         if (pass[strlen(pass) - 1] == '\n')
             pass[strlen(pass) - 1] = '\0';
         pw = pass;
@@ -131,6 +136,7 @@ static void add_password(char* user, FILE* f) {
     (void) srandom((int) time((time_t*) 0));
     to64(&salt[0], random(), 2);
     cpw = crypt((const char*)pw, (const char*)salt);
+    if (!cpw) { fprintf(stderr, "crypt() failed.\n"); exit(1); }
     (void) fprintf(f, "%s:%s\n", user, cpw);
 }
 
@@ -153,12 +159,19 @@ int main(int argc, char *argv[]) {
     char line[MAX_STRING_LEN];
     char l[MAX_STRING_LEN];
     char w[MAX_STRING_LEN];
-    char command[MAX_STRING_LEN];
+    struct stat original_stat;
+    char *temp_path = NULL;
+    int temp_fd;
+    size_t path_len;
     int found;
 
     tfd = -1;
     signal(SIGINT, (void (*)(int)) interrupted);
     if (argc == 4) {
+        if (strlen(argv[3]) >= MAX_STRING_LEN ||
+            strchr(argv[3], ':') || strchr(argv[3], '\n') || strchr(argv[3], '\r')) {
+            fprintf(stderr, "Invalid username.\n"); exit(1);
+        }
         if (strcmp(argv[1], "-c"))
             usage();
         if (!(tfp = fopen(argv[2], "w"))) {
@@ -174,7 +187,18 @@ int main(int argc, char *argv[]) {
     } else if (argc != 3)
         usage();
 
-    tfd = mkstemp(temp_template);
+    path_len = strlen(argv[1]);
+    if (path_len > 4096 || strlen(argv[2]) >= sizeof(user) ||
+        strchr(argv[2], ':') || strchr(argv[2], '\n') || strchr(argv[2], '\r')) {
+        fprintf(stderr, "Invalid password file path or username.\n");
+        exit(1);
+    }
+    temp_path = malloc(path_len + sizeof(".tmp.XXXXXX"));
+    if (!temp_path) { perror("malloc"); exit(1); }
+    sprintf(temp_path, "%s.tmp.XXXXXX", argv[1]);
+    temp_fd = mkstemp(temp_path);
+    if (temp_fd < 0) { perror("mkstemp"); exit(1); }
+    tfd = temp_fd;
     if (!(tfp = fdopen(tfd, "w"))) {
         fprintf(stderr, "Could not open temp file.\n");
         exit(1);
@@ -185,6 +209,16 @@ int main(int argc, char *argv[]) {
                 argv[1]);
         fprintf(stderr, "Use -c option to create new one.\n");
         exit(1);
+    }
+    if (fstat(fileno(f), &original_stat) != 0 ||
+        fchmod(temp_fd, original_stat.st_mode & 07777) != 0) {
+        perror("preserving password file mode");
+        unlink(temp_path); exit(1);
+    }
+    if (geteuid() == 0 &&
+        fchown(temp_fd, original_stat.st_uid, original_stat.st_gid) != 0) {
+        perror("preserving password file ownership");
+        unlink(temp_path); exit(1);
     }
     strcpy(user, argv[2]);
 
@@ -211,8 +245,10 @@ int main(int argc, char *argv[]) {
     }
     fclose(f);
     fclose(tfp);
-    sprintf(command, "cp %s %s", temp_template, argv[1]);
-    system(command);
-    unlink(temp_template);
+    if (rename(temp_path, argv[1]) != 0) {
+        perror("rename password file");
+        unlink(temp_path); exit(1);
+    }
+    free(temp_path);
     exit(0);
 }

@@ -1088,3 +1088,40 @@ The daemon does not require systemd. `install-easy.sh` now supports
 and automatic detection by default. It never starts the service and
 preserves existing configuration. For manual startup and validation as
 the non-root `thttpd` user, see `INSTALL` under PORTABLE INSTALLATION.
+
+
+Security update (2026-11-30): htpasswd validates usernames and avoids shell execution when updating files. PHP-FPM canonicalizes script filenames and rejects non-regular files. This is incremental hardening, not a complete security audit; run real PHP-FPM, WordPress, sanitizer, and concurrency tests before public deployment.
+
+## Security follow-up: 2026-11-30
+
+The PHP-FPM FastCGI client now rejects a symlink used as the PHP entrypoint,
+checks FastCGI record framing and validates the END_REQUEST protocol status.
+The script's parent directory may still contain symlinks; complete document-root
+containment and symlink-directory policy need further work. A malformed FastCGI
+response *after* HTTP output begins cannot currently be replaced with a clean
+502 response; use a trusted, local PHP-FPM socket and do not expose the socket.
+These changes are not a complete security audit. Real PHP-FPM and WordPress
+integration, HTTP parser fuzzing and multiprocess stress tests remain pending.
+
+## FastCGI response integrity (2026-11-30)
+
+The PHP-FPM bridge now buffers FastCGI STDOUT until the backend returns a
+successful END_REQUEST. A protocol failure after a partial STDOUT record
+returns HTTP 502 rather than a partial successful response. The buffering
+limit is 8 MiB per active PHP CGI child; responses larger than this are
+rejected. This is a conservative integrity safeguard, not a scalable
+streaming solution. Real PHP-FPM/WordPress integration, request parser
+fuzzing, CGI isolation and shared DDoS concurrency stress tests remain
+unverified and must not be represented as completed.
+
+## Security follow-up — 2026-11-30
+
+The FastCGI bridge rejects control characters in script names, avoids duplicate
+GATEWAY_INTERFACE parameters, and checks for a CGI header terminator within the
+first 16 KiB before forwarding a completed backend response. Responses remain
+limited to 8 MiB of buffered output. These are targeted defensive changes,
+not proof that all outstanding security issues have been resolved.
+
+**Unverified:** HTTP parser fuzzing, multiprocess stress and shared-counter
+race testing, CGI filesystem confinement, actual PHP-FPM/WordPress execution,
+and comprehensive static/sanitizer analysis. Production security is not certified.

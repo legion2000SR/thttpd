@@ -369,3 +369,26 @@ On non-systemd Linux systems, validate and launch under the non-root account:
 Remove `-D` for daemon/background mode. Configure your preferred init system
 (OpenRC, SysVinit, runit, etc.) separately if you want automatic startup.
 Use an unprivileged listening port (e.g. 8080) with this installation.
+
+
+Security update (2026-11-30): htpasswd validates usernames and avoids shell execution when updating files. PHP-FPM canonicalizes script filenames and rejects non-regular files. This is incremental hardening, not a complete security audit; run real PHP-FPM, WordPress, sanitizer, and concurrency tests before public deployment.
+
+SECURITY TEST STATUS (2026-11-30)
+---------------------------------
+The optional FastCGI bridge has been compiled and checked against a mock
+FastCGI socket, including valid and invalid END_REQUEST status and symlinked
+script rejection. This is not a substitute for PHP-FPM/WordPress integration
+or HTTP fuzzing. Keep the daemon unprivileged and the PHP-FPM socket private.
+
+FastCGI response limit: the experimental PHP bridge buffers up to 8 MiB
+of backend output to avoid sending partial responses on FastCGI failures.
+Large dynamic pages may return 502. Real PHP-FPM/WordPress deployment is
+not yet validated; do not deploy this build as a public production server.
+
+SECURITY STATUS (2026-11-30)
+----------------------------
+The PHP-FPM bridge now validates CGI header termination and rejects malformed
+script paths. The response is buffered up to 8 MiB before forwarding.
+These measures do not replace an external security audit or real PHP-FPM and
+WordPress integration tests. Keep the service unprivileged and do not deploy
+this experimental build directly to an untrusted network without testing.
