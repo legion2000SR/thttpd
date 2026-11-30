@@ -1,40 +1,101 @@
-2026-11-30: Fix duplicate chroot=0 in sample config; reject duplicate chroot keys and report effective chroot/user in --check-config.
+thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
+=================================================================
+
+Entries are ordered newest first. Changes recorded on the same day are shown in reverse entry order; exact times were not recorded.
+
+2026-11-30: Show serving document root in listener process title
+- Add `[root:ABSOLUTE_PATH]` to the OpenSSH-style prefork listener title.
+- Capture the effective `dir=` working directory before chroot.
+- Keep `[privsep:PORT]` worker titles unchanged and document the behaviour in README.md.
+
+2026-11-30: OpenSSH-style process titles with effective listening port
+- Prefork supervisor displays `thttpd: <executable> [listener:PORT]`.
+- HTTP workers, including respawned workers, display `thttpd: worker [privsep:PORT]`.
+- Single-worker mode uses the same worker title. PORT is the effective configured port.
+- Labels describe process roles only; they do not imply a separate privileged helper.
+
+2026-11-30  OpenSSH-style process titles
+  - Add Linux process title rewriting for master and prefork workers.
+  - Label restarted workers with their original slot number.
+  - Preserve argv and environment strings before changing process titles.
+  - Document the feature in README.md.
+
+2026-11-30 Documentation consolidation
+  * Rename unified DOCUMENTATION.md to README.md without dropping its sections.
+  * Remove DOCUMENTATION.md and update references in INSTALL and ChangeLog.
+
+2026-11-30 DDoS chroot startup fix: Shared DDoS accounting and its unlinked
+lock file are now initialized before chroot and privilege drop, rather than
+requiring a writable /tmp directory inside the document root. Startup lock
+creation errors remain visible on stderr before daemonization.
+
+2026-11-30  Startup diagnostics
+  * Validate root/chroot and mixed-identity safety requirements before daemonizing.
+  * Print actionable errors to stderr and return nonzero on unsafe startup.
+  * Retain existing post-daemonization privilege checks as defense in depth.
+
+2026-11-30  FastCGI response and parameter validation hardening
+  - Reject control characters in PHP script path before FastCGI parameter encoding.
+  - Avoid forwarding duplicate GATEWAY_INTERFACE parameters to PHP-FPM.
+  - Validate that a completed FastCGI response contains a CGI header terminator
+    within the first 16 KiB; malformed responses now produce a 502.
+  - Keep the existing 8 MiB atomic-response cap and bounded socket path copy.
+  - Build verified with ./configure --disable-dependency-tracking && make -j2.
+  - Full parser fuzzing, real PHP-FPM, WordPress, and multicore stress tests
+    remain unverified; this is NOT a production security certification.
+
+2026-11-30 - FastCGI response atomicity hardening
+  * Buffer up to 8 MiB of PHP-FPM CGI output until FastCGI END_REQUEST
+    confirms successful protocol completion. A failed or truncated backend
+    response now produces a clean 502 instead of leaking partial output.
+  * Enforce a bounded response buffer to avoid unbounded CGI memory growth.
+  * Verified with a mock Unix-socket FastCGI backend: valid completion
+    returned PHP-style content; nonzero protocol status returned only 502.
+  * LIMITATION: This buffers full CGI output in memory (8 MiB maximum),
+    so large PHP responses fail rather than stream. Real PHP-FPM, WordPress,
+    parser fuzzing, CGI isolation, and multiprocess stress tests are NOT done.
+
+2026-11-30  Security follow-up (incremental)
+  * FastCGI bridge rejects symlinked PHP entrypoint files (lstat before realpath).
+  * Validates FastCGI record reserved byte and END_REQUEST record size.
+  * Requires FastCGI END_REQUEST protocolStatus == FCGI_REQUEST_COMPLETE.
+  * Verified compilation and direct mock FastCGI bridge tests (normal response,
+    nonzero protocol status, symlink entrypoint rejection).
+  * Still outstanding: HTTP parser fuzzing, full symlinked-directory containment,
+    partial-response failure semantics, multiprocess shared-accounting stress,
+    CGI isolation and real PHP-FPM/WordPress tests.
+
 2026-11-30 Security hardening (incremental)
 - htpasswd: validate username length and characters; remove shell command execution; use atomic same-directory temporary-file replacement and preserve permissions.
 - PHP-FPM: canonicalize SCRIPT_FILENAME and require a regular script file.
 - Additional parser fuzzing, chroot boundary checks, worker race tests, and real PHP-FPM/WordPress testing remain outstanding.
 
-thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
-=================================================================
-2026-11-29: Optional multicore prefork HTTP workers
-- Added workers=1..64 and -W override, default one worker.
-- Supervisor manages shared listener worker processes and termination.
-- Reinitialises fdwatch/epoll separately after fork.
-- Documented per-worker (not global) security limits and no auto-respawn.
-- Build and three-worker HTTP/termination smoke test passed.
+2026-11-30: Fix duplicate chroot=0 in sample config; reject duplicate chroot keys and report effective chroot/user in --check-config.
 
-2026-11-29: Trusted reverse-proxy client IP logging
-- Optional X-Forwarded-For support for IPv4 and IPv6.
-- Added proxy_x_forwarded_for and proxy_trusted_proxies runtime settings.
-- Trusted proxy CIDR matching; right-to-left forwarded chain processing.
-- Only access logging uses the forwarded client IP. Socket peer preserved
-  for DDoS protection, CGI REMOTE_ADDR and access controls.
-- Duplicate/malformed forwarding headers fail closed.
-- Updated thttpd.conf, INSTALL and README.md.
+2026-11-29  Portable installation without systemd
+  * Removed mandatory systemctl check from install-easy.sh.
+  * Added --no-systemd, --systemd and automatic running-systemd detection.
+  * Preserved optional unit installation and existing configuration handling.
+  * Documented non-systemd startup in INSTALL and README.md.
+  * No daemon networking or security code changes.
 
-Earlier 2.26-L2K changes (dates not established; based on source/docs)
-- IPv6 compatibility and listener/address handling changes.
-- Optional OpenSSL TLS frontend and associated configuration.
-- DDoS request/connection limits and timeouts.
-- CGI security hardening and privilege controls.
-- Experimental PHP-FPM FastCGI bridge and PHP source protection.
-- FastCGI GET Content-Length handling fix, tested with mock backend.
-- Central runtime thttpd.conf; mandatory port and IPv4/IPv6/both choice.
-- Unified technical documentation and updated INSTALL guide.
+2026-11-29 - Easier installation and configuration
+  * Automatically discover /etc/thttpd/thttpd.conf or ./thttpd.conf.
+  * Exit with a useful error when no configuration file exists.
+  * Added --check-config (no sockets or daemon start).
+  * Process explicit -C before command-line overrides regardless of ordering.
+  * Added optional install-easy.sh and a non-root systemd service unit.
+  * Updated INSTALL, README.md and thttpd.conf.
+  * Existing protocol, PHP-FPM, TLS, proxy, worker and DDoS functionality retained.
 
-Known limitations: Real PHP-FPM and WordPress tests remain outstanding.
-This replaces the historical upstream ChangeLog as requested.
+2026-11-29 — Security configuration usability
+Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or `chroot=1` in `thttpd.conf`. If launched as root, `chroot=1` and a non-root user are mandatory; for `chroot=0`, launch as the unprivileged user. The old bare `chroot`/`nochroot` flags remain supported. Root worker/supervisor rejection and Linux `no_new_privs` cannot be disabled through configuration; this is deliberate security enforcement. Restart the daemon after changes.
 
+2026-11-29  Security: fail-closed HTTP daemon privilege isolation
+  * Require a non-root configured account and chroot for root startup.
+  * Reject real/effective root UID/GID after the privilege transition.
+  * Require Linux PR_SET_NO_NEW_PRIVS before starting HTTP workers.
+  * Document unprivileged systemd deployment and remaining test limitations.
 
 ## 2026-11-29 — Prefork reliability and shared DDoS limits
 
@@ -56,90 +117,31 @@ For example, configure `workers=4`, `ddos_enabled=1`,
 `ddos_max_total_connections=512`, `ddos_max_connections_per_ip=20`,
 and `ddos_max_requests_per_minute=60` in `thttpd.conf`.
 
-2026-11-29  Security: fail-closed HTTP daemon privilege isolation
-  * Require a non-root configured account and chroot for root startup.
-  * Reject real/effective root UID/GID after the privilege transition.
-  * Require Linux PR_SET_NO_NEW_PRIVS before starting HTTP workers.
-  * Document unprivileged systemd deployment and remaining test limitations.
+2026-11-29: Trusted reverse-proxy client IP logging
+- Optional X-Forwarded-For support for IPv4 and IPv6.
+- Added proxy_x_forwarded_for and proxy_trusted_proxies runtime settings.
+- Trusted proxy CIDR matching; right-to-left forwarded chain processing.
+- Only access logging uses the forwarded client IP. Socket peer preserved
+  for DDoS protection, CGI REMOTE_ADDR and access controls.
+- Duplicate/malformed forwarding headers fail closed.
+- Updated thttpd.conf, INSTALL and README.md.
 
+2026-11-29: Optional multicore prefork HTTP workers
+- Added workers=1..64 and -W override, default one worker.
+- Supervisor manages shared listener worker processes and termination.
+- Reinitialises fdwatch/epoll separately after fork.
+- Documented per-worker (not global) security limits and no auto-respawn.
+- Build and three-worker HTTP/termination smoke test passed.
 
-2026-11-29 — Security configuration usability
-Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or `chroot=1` in `thttpd.conf`. If launched as root, `chroot=1` and a non-root user are mandatory; for `chroot=0`, launch as the unprivileged user. The old bare `chroot`/`nochroot` flags remain supported. Root worker/supervisor rejection and Linux `no_new_privs` cannot be disabled through configuration; this is deliberate security enforcement. Restart the daemon after changes.
+Earlier 2.26-L2K changes (dates not established; based on source/docs)
+- IPv6 compatibility and listener/address handling changes.
+- Optional OpenSSL TLS frontend and associated configuration.
+- DDoS request/connection limits and timeouts.
+- CGI security hardening and privilege controls.
+- Experimental PHP-FPM FastCGI bridge and PHP source protection.
+- FastCGI GET Content-Length handling fix, tested with mock backend.
+- Central runtime thttpd.conf; mandatory port and IPv4/IPv6/both choice.
+- Unified technical documentation and updated INSTALL guide.
 
-2026-11-29 - Easier installation and configuration
-  * Automatically discover /etc/thttpd/thttpd.conf or ./thttpd.conf.
-  * Exit with a useful error when no configuration file exists.
-  * Added --check-config (no sockets or daemon start).
-  * Process explicit -C before command-line overrides regardless of ordering.
-  * Added optional install-easy.sh and a non-root systemd service unit.
-  * Updated INSTALL, README.md and thttpd.conf.
-  * Existing protocol, PHP-FPM, TLS, proxy, worker and DDoS functionality retained.
-
-2026-11-29  Portable installation without systemd
-  * Removed mandatory systemctl check from install-easy.sh.
-  * Added --no-systemd, --systemd and automatic running-systemd detection.
-  * Preserved optional unit installation and existing configuration handling.
-  * Documented non-systemd startup in INSTALL and README.md.
-  * No daemon networking or security code changes.
-
-2026-11-30  Security follow-up (incremental)
-  * FastCGI bridge rejects symlinked PHP entrypoint files (lstat before realpath).
-  * Validates FastCGI record reserved byte and END_REQUEST record size.
-  * Requires FastCGI END_REQUEST protocolStatus == FCGI_REQUEST_COMPLETE.
-  * Verified compilation and direct mock FastCGI bridge tests (normal response,
-    nonzero protocol status, symlink entrypoint rejection).
-  * Still outstanding: HTTP parser fuzzing, full symlinked-directory containment,
-    partial-response failure semantics, multiprocess shared-accounting stress,
-    CGI isolation and real PHP-FPM/WordPress tests.
-
-2026-11-30 - FastCGI response atomicity hardening
-  * Buffer up to 8 MiB of PHP-FPM CGI output until FastCGI END_REQUEST
-    confirms successful protocol completion. A failed or truncated backend
-    response now produces a clean 502 instead of leaking partial output.
-  * Enforce a bounded response buffer to avoid unbounded CGI memory growth.
-  * Verified with a mock Unix-socket FastCGI backend: valid completion
-    returned PHP-style content; nonzero protocol status returned only 502.
-  * LIMITATION: This buffers full CGI output in memory (8 MiB maximum),
-    so large PHP responses fail rather than stream. Real PHP-FPM, WordPress,
-    parser fuzzing, CGI isolation, and multiprocess stress tests are NOT done.
-
-2026-11-30  FastCGI response and parameter validation hardening
-  - Reject control characters in PHP script path before FastCGI parameter encoding.
-  - Avoid forwarding duplicate GATEWAY_INTERFACE parameters to PHP-FPM.
-  - Validate that a completed FastCGI response contains a CGI header terminator
-    within the first 16 KiB; malformed responses now produce a 502.
-  - Keep the existing 8 MiB atomic-response cap and bounded socket path copy.
-  - Build verified with ./configure --disable-dependency-tracking && make -j2.
-  - Full parser fuzzing, real PHP-FPM, WordPress, and multicore stress tests
-    remain unverified; this is NOT a production security certification.
-
-2026-11-30  Startup diagnostics
-  * Validate root/chroot and mixed-identity safety requirements before daemonizing.
-  * Print actionable errors to stderr and return nonzero on unsafe startup.
-  * Retain existing post-daemonization privilege checks as defense in depth.
-
-2026-11-30 DDoS chroot startup fix: Shared DDoS accounting and its unlinked
-lock file are now initialized before chroot and privilege drop, rather than
-requiring a writable /tmp directory inside the document root. Startup lock
-creation errors remain visible on stderr before daemonization.
-
-2026-11-30 Documentation consolidation
-  * Rename unified DOCUMENTATION.md to README.md without dropping its sections.
-  * Remove DOCUMENTATION.md and update references in INSTALL and ChangeLog.
-
-2026-11-30  OpenSSH-style process titles
-  - Add Linux process title rewriting for master and prefork workers.
-  - Label restarted workers with their original slot number.
-  - Preserve argv and environment strings before changing process titles.
-  - Document the feature in README.md.
-
-2026-11-30: OpenSSH-style process titles with effective listening port
-- Prefork supervisor displays `thttpd: <executable> [listener:PORT]`.
-- HTTP workers, including respawned workers, display `thttpd: worker [privsep:PORT]`.
-- Single-worker mode uses the same worker title. PORT is the effective configured port.
-- Labels describe process roles only; they do not imply a separate privileged helper.
-
-2026-11-30: Show serving document root in listener process title
-- Add `[root:ABSOLUTE_PATH]` to the OpenSSH-style prefork listener title.
-- Capture the effective `dir=` working directory before chroot.
-- Keep `[privsep:PORT]` worker titles unchanged and document the behaviour in README.md.
+Known limitations: Real PHP-FPM and WordPress tests remain outstanding.
+This replaces the historical upstream ChangeLog as requested.
