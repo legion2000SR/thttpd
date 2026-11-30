@@ -463,9 +463,9 @@ int main(int argc, char** argv) {
 
     if (check_config_only) {
         validate_config();
-        printf("Configuration OK: %s\nport=%u protocol=%s workers=%d\n",
+        printf("Configuration OK: %s\nport=%u protocol=%s workers=%d chroot=%d user=%s\n",
                loaded_config ? loaded_config : "(command line)", (unsigned)port,
-               listen_protocol == 4 ? "ipv4" : listen_protocol == 6 ? "ipv6" : "both", worker_count);
+               listen_protocol == 4 ? "ipv4" : listen_protocol == 6 ? "ipv6" : "both", worker_count, do_chroot, user);
         return 0;
     }
 
@@ -592,6 +592,15 @@ int main(int argc, char** argv) {
         fprintf(stderr, "%s: ERROR: refusing mixed root/non-root credentials\n", argv0);
         return 1;
     }
+
+    /* Create shared DDoS lock and accounting before chroot and privilege drop.
+     * The lock is immediately unlinked and its descriptor is inherited by
+     * prefork workers; the document root needs no writable /tmp.
+     * Keep stderr available for startup failures.
+     */
+#if DDOS_ENABLED
+    if (cfg_ddos_enabled) ddos_init_shared();
+#endif
 
     if (!debug) {
         /* We're not going to use stdin stdout or stderr from here on, so close
@@ -823,10 +832,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    /* Shared DDoS accounting is initialized before workers fork. */
-#if DDOS_ENABLED
-    if (cfg_ddos_enabled) ddos_init_shared();
-#endif
+    /* Shared DDoS accounting was initialized before chroot and is inherited. */
 
     /* Prefork event-loop workers. The supervisor retains the PID file and
      * monitors the workers; every child shares the already-bound listeners.
@@ -1252,6 +1258,7 @@ static void read_config(char* filename) {
     char* name;
     char* value;
     int runtime_rc;
+    int chroot_seen = 0;
 
     loaded_config = filename;
     fp = fopen(filename, "r");
@@ -1317,6 +1324,7 @@ static void read_config(char* filename) {
                 value_required(name, value);
                 dir = e_strdup(value);
             } else if (strcasecmp(name, "chroot") == 0) {
+                if (++chroot_seen > 1) { fprintf(stderr, "%s: ERROR: duplicate chroot setting in %s; keep exactly one chroot=0 or chroot=1\n", argv0, filename); exit(1); }
                 /* Accept both legacy bare 'chroot' and explicit chroot=0/1. */
                 if (value == (char*) 0 || !*value || strcasecmp(value, "1") == 0 ||
                     strcasecmp(value, "yes") == 0 || strcasecmp(value, "true") == 0 ||
@@ -1327,6 +1335,7 @@ static void read_config(char* filename) {
                 else { fprintf(stderr, "invalid chroot: %s (use 0 or 1)\n", value); exit(1); }
                 no_symlink_check = do_chroot;
             } else if (strcasecmp(name, "nochroot") == 0) {
+                if (++chroot_seen > 1) { fprintf(stderr, "%s: ERROR: conflicting chroot/nochroot settings in %s\n", argv0, filename); exit(1); }
                 no_value_required(name, value);
                 do_chroot = 0;
                 no_symlink_check = 0;

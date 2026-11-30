@@ -1,3 +1,4 @@
+2026-11-30: Fix duplicate chroot=0 in sample config; reject duplicate chroot keys and report effective chroot/user in --check-config.
 2026-11-30 Security hardening (incremental)
 - htpasswd: validate username length and characters; remove shell command execution; use atomic same-directory temporary-file replacement and preserve permissions.
 - PHP-FPM: canonicalize SCRIPT_FILENAME and require a regular script file.
@@ -19,7 +20,7 @@ thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
 - Only access logging uses the forwarded client IP. Socket peer preserved
   for DDoS protection, CGI REMOTE_ADDR and access controls.
 - Duplicate/malformed forwarding headers fail closed.
-- Updated thttpd.conf, INSTALL and DOCUMENTATION.md.
+- Updated thttpd.conf, INSTALL and README.md.
 
 Earlier 2.26-L2K changes (dates not established; based on source/docs)
 - IPv6 compatibility and listener/address handling changes.
@@ -71,14 +72,14 @@ Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or 
   * Added --check-config (no sockets or daemon start).
   * Process explicit -C before command-line overrides regardless of ordering.
   * Added optional install-easy.sh and a non-root systemd service unit.
-  * Updated INSTALL, DOCUMENTATION.md and thttpd.conf.
+  * Updated INSTALL, README.md and thttpd.conf.
   * Existing protocol, PHP-FPM, TLS, proxy, worker and DDoS functionality retained.
 
 2026-11-29  Portable installation without systemd
   * Removed mandatory systemctl check from install-easy.sh.
   * Added --no-systemd, --systemd and automatic running-systemd detection.
   * Preserved optional unit installation and existing configuration handling.
-  * Documented non-systemd startup in INSTALL and DOCUMENTATION.md.
+  * Documented non-systemd startup in INSTALL and README.md.
   * No daemon networking or security code changes.
 
 2026-11-30  Security follow-up (incremental)
@@ -116,3 +117,12 @@ Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or 
   * Validate root/chroot and mixed-identity safety requirements before daemonizing.
   * Print actionable errors to stderr and return nonzero on unsafe startup.
   * Retain existing post-daemonization privilege checks as defense in depth.
+
+2026-11-30 DDoS chroot startup fix: Shared DDoS accounting and its unlinked
+lock file are now initialized before chroot and privilege drop, rather than
+requiring a writable /tmp directory inside the document root. Startup lock
+creation errors remain visible on stderr before daemonization.
+
+2026-11-30 Documentation consolidation
+  * Rename unified DOCUMENTATION.md to README.md without dropping its sections.
+  * Remove DOCUMENTATION.md and update references in INSTALL and ChangeLog.

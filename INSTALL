@@ -3,7 +3,7 @@ thttpd 2.26-L2K — Installation and Operations Guide
 Release: 2.26-L2K (central-configuration / unified-documentation source snapshot)
 
 This guide applies to THIS FORK, not to stock upstream thttpd. Read
-DOCUMENTATION.md for implementation history, security notes, and test status.
+README.md for implementation history, security notes, and test status.
 PHP-FPM/WordPress support is experimental and has not passed end-to-end testing.
 
 CONTENTS
@@ -27,7 +27,7 @@ On a typical Debian/Ubuntu Linux host:
     sudo apt install build-essential autoconf automake libtool pkg-config
 
 Unpack the release ZIP and enter the directory containing configure,
-Makefile.am, thttpd.c, thttpd.conf and DOCUMENTATION.md.
+Makefile.am, thttpd.c, thttpd.conf and README.md.
 
     ./configure
     make -j"$(nproc)"
@@ -170,7 +170,7 @@ host production WordPress on it until those tests pass.
 6. OPTIONAL TLS FRONTEND
 -----------------------
 If built with OpenSSL support, use the separate thttpd-tls frontend.
-See the TLS settings and build notes in thttpd.conf and DOCUMENTATION.md.
+See the TLS settings and build notes in thttpd.conf and README.md.
 Typical configuration keys are:
 
     tls_cert=/etc/ssl/certs/fullchain.pem
@@ -212,7 +212,7 @@ PHP-FPM pool isolation before any external exposure.
 Invalid settings should be corrected in thttpd.conf before restart. If
 HTTP works but PHP fails, check FPM service status and the socket's access
 permissions. If TLS fails, check that thttpd-tls was built and the cert/key
-paths are readable. Consult DOCUMENTATION.md for known limitations and prior
+paths are readable. Consult README.md for known limitations and prior
 mock-backend tests; a successful compile is NOT an integration test.
 
 9. UPGRADING AND REMOVING
@@ -229,7 +229,7 @@ until you intentionally choose to remove them.
 ----------------------------------
 * Keep mime_types.txt and mime_encodings.txt as independent functional files.
 * Keep thttpd.conf separate from documentation; it is read at runtime.
-* DOCUMENTATION.md is the unified history/reference file, not a config file.
+* README.md is the unified history/reference file, not a config file.
 * Do not confuse the upstream thttpd 2.29 release with this 2.26-L2K fork.
 * PHP-FPM, WordPress and production TLS are NOT fully validated here.
 * Follow your local deployment's legal, backup and security requirements.
@@ -399,3 +399,10 @@ If started as root with chroot=0, thttpd now prints an error before
 backgrounding and exits with status 1. Either set chroot=1 and a non-root
 user in thttpd.conf, or start as a non-root account with chroot=0.
 Use `./thttpd -C ./thttpd.conf -D` to diagnose other startup failures.
+
+Before startup, run ./thttpd --check-config and verify chroot=1 when starting as root. The example thttpd.conf has one chroot=1 setting.
+
+2026-11-30 DDoS chroot startup fix: Shared DDoS accounting and its unlinked
+lock file are now initialized before chroot and privilege drop, rather than
+requiring a writable /tmp directory inside the document root. Startup lock
+creation errors remain visible on stderr before daemonization.

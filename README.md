@@ -1132,3 +1132,10 @@ The daemon checks root/chroot requirements before entering the background. For
 example, launching as root with `chroot=0` now prints an actionable ERROR to
 stderr and exits with status 1. Configure `chroot=1` and a non-root `user`, or
 run as a non-root account with `chroot=0`. Use `-D` for foreground diagnostics.
+
+Startup validation: ./thttpd --check-config reports effective chroot and user. Duplicate chroot directives are rejected; root startup requires chroot=1 and a non-root user.
+
+2026-11-30 DDoS chroot startup fix: Shared DDoS accounting and its unlinked
+lock file are now initialized before chroot and privilege drop, rather than
+requiring a writable /tmp directory inside the document root. Startup lock
+creation errors remain visible on stderr before daemonization.
