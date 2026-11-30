@@ -148,6 +148,8 @@ static int port_explicitly_set = 0;
 static int listen_protocol = 0;
 static char* dir;
 static char* data_dir;
+/* Absolute document root captured before chroot changes the visible cwd. */
+static char process_docroot[4096];
 static int do_chroot, no_log, no_symlink_check, do_vhost, do_global_passwd;
 static char* cgi_pattern;
 static int cgi_limit;
@@ -641,8 +643,12 @@ int main(int argc, char** argv) {
     }
 #endif /* USE_USER_DIR */
 
-    /* Get current directory. */
-    (void) getcwd(cwd, sizeof(cwd) - 1);
+    /* Get current directory and retain the pre-chroot serving path for ps. */
+    if (!getcwd(cwd, sizeof(cwd) - 1)) {
+        perror("getcwd document root");
+        return 1;
+    }
+    snprintf(process_docroot, sizeof(process_docroot), "%s", cwd);
     if (cwd[strlen(cwd) - 1] != '/')
         (void) strcat(cwd, "/");
 
@@ -910,7 +916,7 @@ int main(int argc, char** argv) {
      * DDoS request and active-connection limits are shared across workers.
      */
     if (worker_count > 1) {
-        thttpd_set_title("thttpd: %s [listener:%u]", argv0, (unsigned)port);
+        thttpd_set_title("thttpd: %s [listener:%u] [root:%s]", argv0, (unsigned)port, process_docroot);
         pid_t *children = calloc((size_t)worker_count, sizeof(*children));
         int i, alive = 0;
         if (!children) { perror("calloc workers"); exit(1); }

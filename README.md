@@ -1171,3 +1171,23 @@ The port is taken from the effective configuration. Worker restarts preserve the
 same title. `[privsep]` describes the unprivileged HTTP workers; it does not
 indicate that a separate privileged helper is present. The displayed UNIX user
 is determined by actual process credentials, not the process title.
+
+
+### Document root in the OpenSSH-style process title
+
+With `workers=2` or more, the listener/supervisor process title in `ps aux`
+shows the configured HTTP port and the absolute serving directory:
+
+```text
+thttpd: /usr/local/sbin/thttpd [listener:8080] [root:/var/www/html]
+thttpd: worker [privsep:8080]
+thttpd: worker [privsep:8080]
+```
+
+The directory is resolved from `dir=` (including relative paths such as `.`)
+using the working directory after `chdir` and **before** entering the chroot.
+The process title does not change the serving directory or privileges.
+Worker titles stay compact. With `workers=1`, only the worker title is
+shown because there is no separate listener/supervisor process. On Linux,
+`ps auxww` may be needed to display the full title without terminal clipping;
+the kernel argv storage can also limit title length.
