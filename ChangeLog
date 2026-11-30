@@ -1,3 +1,9 @@
+2026-11-30  Process title capacity and absolute executable path
+	* Reserve Linux argv title space with one-time self-reexec, preventing
+	  truncation of listener port and absolute document root in ps aux.
+	* Resolve the executable path before chroot; retain OpenSSH-style worker
+	  labels and ports. Tested three prefork workers and an HTTP request.
+
 thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
 =================================================================
 

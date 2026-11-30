@@ -78,6 +78,43 @@
 extern char **environ;
 static char *title_area;
 static size_t title_capacity;
+/* Linux exposes the original exec argument area through /proc/PID/cmdline.
+ * Re-exec once with a private padding argument so short invocations such as
+ * ./thttpd have room for a complete listener title.  The padding is removed
+ * from argc before normal option parsing and never exposed to the server. */
+static int thttpd_title_had_padding;
+static void
+thttpd_title_reserve(int *argc, char ***argv)
+{
+#ifdef __linux__
+    const char *marker = getenv("THTTPD_TITLE_RESERVED");
+    if (!marker || strcmp(marker, "1") != 0) {
+        char **args;
+        char padding[512];
+        int i;
+        args = calloc((size_t)*argc + 2, sizeof(*args));
+        if (!args) return;
+        for (i = 0; i < *argc; ++i) args[i] = (*argv)[i];
+        memset(padding, ' ', sizeof(padding) - 1);
+        padding[sizeof(padding) - 1] = '\0';
+        args[*argc] = padding;
+        args[*argc + 1] = NULL;
+        if (setenv("THTTPD_TITLE_RESERVED", "1", 1) == 0)
+            execv("/proc/self/exe", args);
+        /* If exec fails, continue with the original argument area. */
+        unsetenv("THTTPD_TITLE_RESERVED");
+        free(args);
+    } else {
+        unsetenv("THTTPD_TITLE_RESERVED");
+        if (*argc > 1 && strlen((*argv)[*argc - 1]) == 511 &&
+            strspn((*argv)[*argc - 1], " ") == 511) {
+            thttpd_title_had_padding = 1;
+        }
+    }
+#else
+    (void)argc; (void)argv;
+#endif
+}
 static void
 thttpd_title_init(int argc, char **argv)
 {
@@ -141,6 +178,7 @@ thttpd_set_title(const char *format, ...)
 }
 
 static char* argv0;
+static char process_executable[4096];
 static int debug;
 static unsigned short port;
 static int port_explicitly_set = 0;
@@ -521,8 +559,18 @@ int main(int argc, char** argv) {
     int gotv4, gotv6;
     struct timeval tv;
 
+    thttpd_title_reserve(&argc, &argv);
     thttpd_title_init(argc, argv);
+#ifdef __linux__
+    if (thttpd_title_had_padding && argc > 1 && strlen(argv[argc - 1]) == 511 &&
+        strspn(argv[argc - 1], " ") == 511) {
+        --argc;
+        argv[argc] = NULL;
+    }
+#endif
     argv0 = argv[0];
+    if (!realpath(argv0, process_executable))
+        snprintf(process_executable, sizeof(process_executable), "%s", argv0);
 
     cp = strrchr(argv0, '/');
     if (cp != (char*) 0)
@@ -916,7 +964,7 @@ int main(int argc, char** argv) {
      * DDoS request and active-connection limits are shared across workers.
      */
     if (worker_count > 1) {
-        thttpd_set_title("thttpd: %s [listener:%u] [root:%s]", argv0, (unsigned)port, process_docroot);
+        thttpd_set_title("thttpd: %s [listener:%u] [root:%s]", process_executable, (unsigned)port, process_docroot);
         pid_t *children = calloc((size_t)worker_count, sizeof(*children));
         int i, alive = 0;
         if (!children) { perror("calloc workers"); exit(1); }

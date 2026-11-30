@@ -1191,3 +1191,17 @@ Worker titles stay compact. With `workers=1`, only the worker title is
 shown because there is no separate listener/supervisor process. On Linux,
 `ps auxww` may be needed to display the full title without terminal clipping;
 the kernel argv storage can also limit title length.
+
+### Full OpenSSH-style process titles on Linux
+
+On Linux, thttpd reserves process-argument space through a one-time self-reexec
+before parsing configuration. This allows `ps aux` to show the complete absolute
+executable path, listening port and absolute document root even when started as
+`./thttpd`:
+
+    thttpd: /usr/local/sbin/thttpd [listener:8080] [root:/var/www/html]
+    thttpd: worker [privsep:8080]
+
+The reexec is internal and does not change the configured worker privileges.
+The full titles are visible in `ps aux`; Linux `comm` remains limited to 15 bytes.
+If the self-reexec fails, thttpd continues with its original argument space.
