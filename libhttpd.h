@@ -121,6 +121,7 @@ typedef struct {
     char* hdrhost;
     char* hostdir;
     char* authorization;
+    char* if_none_match;
     char* remoteuser;
     char* response;
     size_t maxdecodedurl, maxorigfilename, maxexpnfilename, maxencodings,

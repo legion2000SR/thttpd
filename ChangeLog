@@ -1,3 +1,19 @@
+2026-12-01  Static-file ETag and conditional request support
+	Generate ETag validators from inode, size and mtime for regular files.
+	Support If-None-Match (including weak comparisons and lists) for GET/HEAD;
+	return 304 for matching validators and prioritize over date validators.
+	Add two regression tests.
+
+2026-12-01  Add HTTP regression test foundation
+  - Add five black-box tests for static serving, response headers and Host validation.
+  - Use an ephemeral localhost port and unprivileged temporary server.
+  - No server behaviour changes in this entry.
+
+2026-12-01  Reduce idle per-worker memory use
+  - Add configurable fd_capacity (default 8192) to bound fdwatch arrays and
+    preallocated connection slots independently of high RLIMIT_NOFILE.
+  - Preserve epoll and configurable high concurrency; document tradeoff.
+
 2026-12-01  Virtual-host request authority hardening
   - Require Host on HTTP/1.1 requests, including absolute-form targets.
   - Reject conflicting absolute-form and Host authority names (HTTP 400).
@@ -157,3 +173,8 @@ Earlier 2.26-L2K changes (dates not established; based on source/docs)
 
 Known limitations: Real PHP-FPM and WordPress tests remain outstanding.
 This replaces the historical upstream ChangeLog as requested.
+
+2026-12-01  Incremental HTTP response hardening
+  - Add nosniff and referrer-policy headers to native HTTP responses.
+  - Add Vary: Accept-Encoding for native content-encoded responses.
+  - Document scope and outstanding major features; no claim of HTTP/2 or proxy support.

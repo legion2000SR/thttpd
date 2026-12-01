@@ -195,6 +195,11 @@ static void select_reset_fd( int fd );
 /* Figure out how many file descriptors the system allows, and
 ** initialize the fdwatch data structures.  Returns -1 on failure.
 */
+/* Bound per-worker fd-indexed arrays independently of RLIMIT_NOFILE.
+ * Large systemd/Docker limits otherwise allocate millions of idle slots. */
+static int fdwatch_capacity = 8192;
+void fdwatch_set_capacity(int capacity) { fdwatch_capacity = capacity; }
+
 int
 fdwatch_get_nfiles( void )
 {
@@ -223,6 +228,11 @@ fdwatch_get_nfiles( void )
     /* If we use select(), then we must limit ourselves to FD_SETSIZE. */
     nfiles = MIN( nfiles, FD_SETSIZE );
 #endif /* HAVE_SELECT && ! ( HAVE_POLL || HAVE_DEVPOLL || HAVE_KQUEUE ) */
+
+    /* Preserve the OS descriptor ceiling; only allocate the configured
+     * capacity.  Administrators can raise fd_capacity for high concurrency. */
+    nfiles = MIN(nfiles, fdwatch_capacity);
+    if (nfiles < 32) return -1;
 
     /* Initialize the fdwatch data structures. */
     nwatches = 0;

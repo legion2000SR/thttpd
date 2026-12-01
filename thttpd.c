@@ -1221,6 +1221,7 @@ static void parse_args(int argc, char** argv) {
     logfile = (char*) 0;
     pidfile = (char*) 0;
     worker_count = 1;
+    fdwatch_set_capacity(8192);
     user = THTTPD_DEFAULT_USER;
     charset = DEFAULT_CHARSET;
     p3p = "";
@@ -1427,6 +1428,14 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "debug") == 0) {
                 no_value_required(name, value);
                 debug = 1;
+            } else if (strcasecmp(name, "fd_capacity") == 0) {
+                char *end; long n;
+                value_required(name, value);
+                errno = 0; n = strtol(value, &end, 10);
+                if (errno || !*value || *end || n < 64 || n > 1048576) {
+                    fprintf(stderr, "invalid fd_capacity: %s (64..1048576)\n", value); exit(1);
+                }
+                fdwatch_set_capacity((int)n);
             } else if (strcasecmp(name, "workers") == 0) {
                 char *end; long n;
                 value_required(name, value);

@@ -57,6 +57,7 @@
 /* Figure out how many file descriptors the system allows, and
 ** initialize the fdwatch data structures.  Returns -1 on failure.
 */
+void fdwatch_set_capacity(int capacity);
 int fdwatch_get_nfiles( void );
 
 /* Add a descriptor to the watch list.  rw is either FDW_READ or FDW_WRITE.  */

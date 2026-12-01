@@ -567,6 +567,34 @@ void httpd_clear_ndelay(int fd) {
     }
 }
 
+/* Stable validators for regular files; do not use these for generated responses. */
+static void static_etag(httpd_conn* hc, char* out, size_t size) {
+    (void) my_snprintf(out, size, "\"%llx-%llx-%llx\"",
+        (unsigned long long) hc->sb.st_ino,
+        (unsigned long long) hc->sb.st_size,
+        (unsigned long long) hc->sb.st_mtime);
+}
+
+static int etag_matches(const char* header, const char* etag) {
+    const char* p = header;
+    size_t n = strlen(etag);
+    if (p == (const char*) 0) return 0;
+    while (*p) {
+        const char* start;
+        size_t len;
+        while (*p == ' ' || *p == '\t' || *p == ',') ++p;
+        start = p;
+        while (*p && *p != ',') ++p;
+        len = (size_t)(p - start);
+        while (len && (start[len-1] == ' ' || start[len-1] == '\t')) --len;
+        if ((len == 1 && start[0] == '*') ||
+            (len == n && memcmp(start, etag, n) == 0) ||
+            (len == n + 2 && start[0] == 'W' && start[1] == '/' &&
+             memcmp(start + 2, etag, n) == 0)) return 1;
+    }
+    return 0;
+}
+
 static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         char* extraheads, char* type, off_t length, time_t mod) {
     time_t now, expires;
@@ -608,6 +636,18 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
                 hc->protocol, status, title, EXPOSED_SERVER_SOFTWARE,
                 fixed_type, nowbuf, modbuf);
         add_response(hc, buf);
+        /* Safe response defaults: prevent MIME sniffing and avoid leaking
+         * full referrer URLs across origins.  No HSTS is sent because this
+         * server may be deployed over plain HTTP or behind a TLS proxy. */
+        add_response(hc, "X-Content-Type-Options: nosniff\015\012");
+        add_response(hc, "Referrer-Policy: strict-origin-when-cross-origin\015\012");
+        if ((status == 200 || status == 206 || status == 304) &&
+                S_ISREG(hc->sb.st_mode) && hc->sb.st_mtime == mod) {
+            char tag[100];
+            static_etag(hc, tag, sizeof(tag));
+            (void) my_snprintf(buf, sizeof(buf), "ETag: %s\015\012", tag);
+            add_response(hc, buf);
+        }
         s100 = status / 100;
         if (s100 != 2 && s100 != 3) {
             (void) my_snprintf(buf, sizeof(buf),
@@ -618,6 +658,9 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
             (void) my_snprintf(buf, sizeof(buf), "Content-Encoding: %s\015\012",
                     encodings);
             add_response(hc, buf);
+            /* Content negotiation must not share compressed and plain
+             * variants through an intermediary cache. */
+            add_response(hc, "Vary: Accept-Encoding\015\012");
         }
         if (partial_content) {
             (void) my_snprintf(buf, sizeof(buf),
@@ -1644,6 +1687,7 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
 #endif /* TILDE_MAP_2 */
     hc->responselen = 0;
     hc->if_modified_since = (time_t) - 1;
+    hc->if_none_match = (char*) 0;
     hc->range_if = (time_t) - 1;
     hc->contentlength = -1;
     hc->type = "";
@@ -2076,6 +2120,10 @@ int httpd_parse_request(httpd_conn* hc) {
                 cp = &buf[16];
                 cp += strspn(cp, " \t");
                 hc->acceptl = cp;
+            } else if (strncasecmp(buf, "If-None-Match:", 14) == 0) {
+                cp = &buf[14];
+                cp += strspn(cp, " \t");
+                hc->if_none_match = cp;
             } else if (strncasecmp(buf, "If-Modified-Since:", 18) == 0) {
                 cp = &buf[18];
                 hc->if_modified_since = tdate_parse(cp);
@@ -3730,10 +3778,21 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
 
     figure_mime(hc);
 
+    /* If-None-Match takes precedence over If-Modified-Since. */
+    if (hc->if_none_match &&
+            (hc->method == METHOD_GET || hc->method == METHOD_HEAD)) {
+        char tag[100];
+        static_etag(hc, tag, sizeof(tag));
+        if (etag_matches(hc->if_none_match, tag)) {
+            send_mime(hc, 304, err304title, hc->encodings, "", hc->type,
+                    (off_t) -1, hc->sb.st_mtime);
+            return 0;
+        }
+    }
     if (hc->method == METHOD_HEAD) {
         send_mime(hc, 200, ok200title, hc->encodings, "", hc->type,
                 hc->sb.st_size, hc->sb.st_mtime);
-    } else if (hc->if_modified_since != (time_t) - 1
+    } else if (!hc->if_none_match && hc->if_modified_since != (time_t) - 1
             && hc->if_modified_since >= hc->sb.st_mtime) {
         send_mime(hc, 304, err304title, hc->encodings, "", hc->type,
                 (off_t) - 1, hc->sb.st_mtime);

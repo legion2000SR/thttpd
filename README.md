@@ -1219,3 +1219,41 @@ are rejected. These checks help prevent cross-vhost routing ambiguity.
 Unlike nginx, this implementation does not yet support named vhost blocks,
 explicit default_server routing, wildcard matching or per-vhost PHP-FPM pools.
 Do not treat the above validation as equivalent to nginx's vhost isolation.
+
+## Memory-efficient file descriptor capacity (2026-12-01)
+
+`fd_capacity=8192` bounds the per-worker descriptor-indexed tables and
+connection-slot allocations. Previously, a high OS `RLIMIT_NOFILE` (often
+1,048,576) caused every worker to reserve memory for that many connections,
+even when idle. This option does not disable epoll or reduce per-connection
+performance; it sets a maximum concurrency capacity per worker. Increase it
+(up to 1,048,576) when a worker needs more than roughly 8,192 file descriptors.
+The operating system's descriptor limit remains an upper bound. The server
+reserves additional descriptors for its own sockets/files. Check actual
+load and use `ps -o pid,rss,args -C thttpd` to compare memory use.
+
+
+## Response hardening (2026-12-01)
+
+Static and server-generated HTTP responses now emit `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`. Responses carrying `Content-Encoding` also emit `Vary: Accept-Encoding` to prevent shared caches mixing compressed and uncompressed variants. HSTS is intentionally not set automatically: TLS termination and deployment policy vary.
+
+**Scope:** These headers are emitted through the native `send_mime()` response path. CGI/FastCGI-generated responses and independently implemented response paths may need separate verification. This release does **not** claim to implement HTTP keep-alive, HTTP/2, reverse proxying, graceful config reload, ACME, dynamic worker scaling or the other proposed roadmap features. Those require distinct design and regression testing.
+
+## Automated HTTP regression tests (2026-12-01)
+
+After building the server, run `python3 tests/test_http_regression.py`.
+The test starts a temporary unprivileged IPv4 server on a locally selected port,
+checks static HTTP serving and security response headers, and verifies that
+missing/duplicate Host headers, out-of-range Host ports, and conflicting
+absolute-form authorities receive HTTP 400. The test uses only Python's
+standard library and cleans up its temporary document root and process.
+
+This is a regression-test foundation, **not** implementation of the remaining
+Apache/Nginx feature roadmap. HTTP/2, reverse proxying, ACME, graceful reload,
+WebSockets, keep-alive, per-vhost configuration, compression and dynamic worker
+management are not introduced by this test-only update.
+
+### Static-file conditional caching (2026-12-01)
+Regular static-file responses expose an ETag based on inode, size and modification time. GET and HEAD requests with matching If-None-Match return HTTP 304. This is a lightweight validator, not a cryptographic content hash; files rewritten with identical size and modification timestamp may retain the same validator.
+
+Roadmap status: HTTP/2, reverse proxying, ACME, graceful reload, adaptive workers and other planned features remain unimplemented in this update.
