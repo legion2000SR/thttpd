@@ -433,7 +433,7 @@ Copyright (C) 2023 Free Software Foundation, Inc.
 This config.status script is free software; the Free Software Foundation
 gives unlimited permission to copy, distribute and modify it."
 
-ac_pwd='/mnt/data/openssh_port_commit/thttpd-2.26-L2K'
+ac_pwd='/mnt/data/style_work/thttpd-2.26-L2K'
 srcdir='.'
 INSTALL='/usr/bin/install -c'
 MKDIR_P='/usr/bin/mkdir -p'
@@ -951,12 +951,12 @@ S["mkdir_p"]="$(MKDIR_P)"
 S["MKDIR_P"]="/usr/bin/mkdir -p"
 S["INSTALL_STRIP_PROGRAM"]="$(install_sh) -c -s"
 S["STRIP"]="strip"
-S["install_sh"]="${SHELL} /mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/install-sh"
-S["MAKEINFO"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' makeinfo"
-S["AUTOHEADER"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' autoheader"
-S["AUTOMAKE"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' automake-1.17"
-S["AUTOCONF"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' autoconf"
-S["ACLOCAL"]="${SHELL} '/mnt/data/openssh_port_commit/thttpd-2.26-L2K/build-aux/missing' aclocal-1.17"
+S["install_sh"]="${SHELL} /mnt/data/style_work/thttpd-2.26-L2K/build-aux/install-sh"
+S["MAKEINFO"]="${SHELL} '/mnt/data/style_work/thttpd-2.26-L2K/build-aux/missing' makeinfo"
+S["AUTOHEADER"]="${SHELL} '/mnt/data/style_work/thttpd-2.26-L2K/build-aux/missing' autoheader"
+S["AUTOMAKE"]="${SHELL} '/mnt/data/style_work/thttpd-2.26-L2K/build-aux/missing' automake-1.17"
+S["AUTOCONF"]="${SHELL} '/mnt/data/style_work/thttpd-2.26-L2K/build-aux/missing' autoconf"
+S["ACLOCAL"]="${SHELL} '/mnt/data/style_work/thttpd-2.26-L2K/build-aux/missing' aclocal-1.17"
 S["VERSION"]="2.26-L2K"
 S["PACKAGE"]="thttpd"
 S["CYGPATH_W"]="echo"

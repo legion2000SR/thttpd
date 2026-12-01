@@ -28,7 +28,7 @@ class HTTPRegression(unittest.TestCase):
             s.bind(('127.0.0.1', 0))
             cls.port = s.getsockname()[1]
         cls.conf = cls.root / 'thttpd.conf'
-        cls.conf.write_text(f'port={cls.port}\nprotocol=ipv4\ndir={cls.root}\nuser=nobody\nchroot=0\nworkers=1\nphp_enabled=0\nddos_enabled=0\n')
+        cls.conf.write_text(f'port={cls.port}\nprotocol={getattr(cls, "protocol", "ipv4")}\ndir={cls.root}\nuser=nobody\nchroot=0\nworkers=1\nphp_enabled=0\nddos_enabled=0\n')
         cls.conf.chmod(0o644)
         def drop_privileges():
             if os.geteuid() == 0:

@@ -1,8 +1,107 @@
-# thttpd 2.26-L2K — Unified Documentation
+# thttpd 2.26-L2K
 
-This file consolidates the original README, TODO, Markdown documentation, and explanatory .txt files from this source archive. The original text of each document is preserved below, including any historical or conflicting statements. Each section is labelled with its original filename.
+A lightweight HTTP server based on thttpd 2.26, with IPv4/IPv6, prefork workers, CGI, experimental PHP-FPM support and an optional OpenSSL frontend. See `COPYING` for licensing, `AUTHORS` for credits and `ChangeLog` for development history.
 
-## Contents
+## Build and run
+
+```sh
+./configure
+make -j2
+./thttpd --check-config
+./thttpd -D
+```
+
+Use `./configure --with-openssl` to build the optional TLS frontend (requires OpenSSL development libraries). See `INSTALL` for build dependencies and installation details. `install-easy.sh --no-systemd` supports installation without systemd; the installer preserves existing configuration and does not start the service.
+
+## Configuration
+
+The daemon reads `/etc/thttpd/thttpd.conf`, falling back to `./thttpd.conf`. Use `-C FILE` to select another file. Command-line settings override file settings. Restart to apply changes. Port and protocol are required.
+
+Example configuration for a root-launched daemon:
+
+```ini
+port=8080
+protocol=both
+dir=/srv/www
+user=nobody
+chroot=1
+workers=4
+fd_capacity=8192
+php_enabled=0
+```
+
+For an already unprivileged daemon, use `chroot=0`. Prefer a dedicated service account and a document root not writable by the server. Root startup requires chroot and a non-root target account; Linux additionally enforces `no_new_privs`.
+
+| Setting | Purpose |
+| --- | --- |
+| `protocol` | `ipv4`, `ipv6` or `both` |
+| `host` | Bind address or hostname |
+| `dir`, `data_dir` | Initial root and optional directory after chroot |
+| `workers` | 1–64 event-loop processes; default 1 |
+| `fd_capacity` | Per-worker descriptor table capacity, default 8192; range 64–1048576, subject to OS limits |
+| `logfile`, `pidfile` | Optional access log and PID file |
+| `max_age` | Cache lifetime in seconds |
+| `cgipat`, `cgilimit` | CGI path pattern and concurrency limit |
+| `throttles` | URL bandwidth throttle file |
+| `vhost`, `globalpasswd` | Bare switches for hostname directories and global password file |
+
+See the supplied `thttpd.conf` for all runtime security, PHP and TLS settings; see `thttpd.8` for legacy options. Keep symlink checks enabled unless confinement provides equivalent protection.
+
+## HTTP and virtual hosting
+
+Static files support conditional requests using modification dates and ETags. ETags use inode, size and modification time, not a content hash. `If-None-Match` takes precedence over date validation. Native responses include `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`; encoded responses include `Vary: Accept-Encoding`.
+
+Enable the bare `vhost` switch to map validated hostnames to directories under `dir`, for example `/srv/www/example.com`. HTTP/1.1 requires a single Host header; invalid ports and conflicting absolute-form hostnames are rejected. Explicit named vhost blocks, wildcard aliases and per-site PHP pools are not supported.
+
+## Workers and abuse protection
+
+With multiple workers, the supervisor retains the listening sockets and restarts failed workers, subject to a limit of ten restarts in 60 seconds. DDoS request and connection accounting is shared; bandwidth throttling and other worker statistics remain independent.
+
+The sample configuration enables DDoS mitigation with 20 connections per IP, 60 requests per minute per IP, 512 total connections, a 10-second header timeout and a 16 KiB header limit. Adjust these to suit the workload. This is not a substitute for upstream filtering of volumetric attacks.
+
+On Linux, `ps auxww` displays the listener port and document root, and compact worker titles. Use `ps -o pid,rss,args -C thttpd` to inspect memory. Increase `fd_capacity` only when the workload needs more descriptors.
+
+## CGI and PHP-FPM
+
+CGI execution is restricted by `cgipat`; optional `local_cgi_hardening` settings bound child resource use. PHP-FPM is experimental and uses a Unix socket:
+
+```ini
+php_enabled=1
+php_fpm_socket=/run/php/php-fpm.sock
+php_max_request_seconds=30
+php_max_request_body_bytes=16777216
+```
+
+Ensure the socket is accessible to the server account and that script paths resolve correctly in both processes, particularly with chroot. PHP-like source files are blocked from static delivery. Use PHP-FPM's `pm.max_children` and the server's CGI limit for capacity control. Real PHP-FPM and WordPress integration still require validation; pretty-permalink rewrites are not implemented.
+
+## HTTPS and trusted proxies
+
+The optional `thttpd-tls` executable terminates TLS 1.2+ and relays to an IPv4 loopback HTTP backend. Bind the backend to `127.0.0.1` and use `protocol=ipv4`. Configure `tls_cert`, `tls_key`, `tls_port`, `tls_backend_port`, `tls_listen` and `tls_user` in the central configuration, then run:
+
+```sh
+./thttpd-tls -f /etc/thttpd/thttpd.conf
+```
+
+Use trusted certificates and restrict backend access. The frontend does not supply HTTPS-aware CGI variables, SNI certificate selection or HTTP/2.
+
+Behind a separately managed trusted reverse proxy, `proxy_x_forwarded_for=1` enables forwarded client IP logging. Set `proxy_trusted_proxies` to the actual proxy IPs or CIDRs. Authentication, DDoS accounting and CGI `REMOTE_ADDR` continue to use the socket peer.
+
+## Testing and limitations
+
+```sh
+python3 tests/test_http_regression.py
+python3 tests/test_ipv6_loopback.py
+```
+
+The HTTP suite covers static responses, security headers, Host validation and conditional caching. These tests are not a comprehensive security or performance audit. Full HTTP keep-alive, HTTP/2, general reverse proxying, graceful configuration reload, ACME, adaptive workers, advanced compression and per-vhost configuration remain outstanding. Test PHP-FPM, TLS, concurrency and platform compatibility before public deployment.
+
+---
+
+# Detailed reference and development history
+
+The reference below consolidates the original README, TODO, Markdown documentation, and explanatory .txt files from this source archive. The original text of each document is preserved below, including historical or conflicting statements. The quick-start guide above takes precedence over historical instructions; historical test results are not current release guarantees. Each section is labelled with its original filename.
+
+## Detailed reference contents
 
 1. [README](#document-1)
 2. [CENTRAL_CONFIGURATION.md](#document-2)

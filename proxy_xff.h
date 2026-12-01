@@ -16,6 +16,7 @@ static int xff_parse_ip(const char *s, unsigned char out[16], int *family) {
     }
     return 0;
 }
+/* Compare only the prefix bits, after normalizing both address families. */
 static int xff_cidr_match(const char *ip, const char *cidr) {
     char host[80]; const char *slash; unsigned char addr[16], net[16]; int af,bf,bits,i,limit;
     size_t len; char *end; long prefix;
@@ -31,6 +32,7 @@ static int xff_cidr_match(const char *ip, const char *cidr) {
     if(bits%8 && (addr[i] & (0xff << (8-bits%8))) != (net[i] & (0xff << (8-bits%8)))) return 0;
     return 1;
 }
+/* Trust is configured explicitly; an empty list trusts no proxy. */
 static int xff_is_trusted(const char *ip) {
     const char *p=cfg_xff_trusted_proxies; char token[96]; size_t n;
     while(p && *p) {

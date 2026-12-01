@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <sys/stat.h>
 
+/* Stream sockets may complete only part of a record in one call. */
 static int fcgi_write_all(int fd, const void *buf, size_t n) {
     const unsigned char *p = (const unsigned char *)buf;
     while (n) {
@@ -29,6 +30,7 @@ static int fcgi_read_all(int fd, void *buf, size_t n) {
     }
     return 0;
 }
+/* FastCGI records have a 16-bit payload length and an eight-byte header. */
 static int fcgi_record(int fd, unsigned char type, const void *data, size_t len) {
     unsigned char h[8] = {1, type, 0, 1, 0, 0, 0, 0};
     if (len > 65535) return -1;
@@ -37,6 +39,7 @@ static int fcgi_record(int fd, unsigned char type, const void *data, size_t len)
     if (fcgi_write_all(fd, h, sizeof(h)) < 0) return -1;
     return len ? fcgi_write_all(fd, data, len) : 0;
 }
+/* Parameter lengths use one byte below 128, otherwise four bytes. */
 static size_t fcgi_length(unsigned char *p, size_t n) {
     if (n < 128) { p[0] = (unsigned char)n; return 1; }
     p[0] = (unsigned char)((n >> 24) | 0x80);

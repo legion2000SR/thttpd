@@ -1,3 +1,7 @@
+2026-12-01  Documentation and source readability
+	Consolidate the README into a current user guide and clarify source comments.
+	No intended runtime behaviour changes.
+
 2026-12-01  Static-file ETag and conditional request support
 	Generate ETag validators from inode, size and mtime for regular files.
 	Support If-None-Match (including weak comparisons and lists) for GET/HEAD;

@@ -82,6 +82,7 @@ static int wait_for(int fd, short events) {
     do { r = poll(&p, 1, io_timeout_ms); } while (r < 0 && errno == EINTR);
     return r > 0 && (p.revents & (events | POLLERR | POLLHUP));
 }
+/* The HTTP backend is deliberately restricted to IPv4 loopback. */
 static int dial_backend(const char* port) {
     struct addrinfo hints, *res, *a;
     int fd = -1, err;
@@ -123,6 +124,7 @@ static int handshake(SSL* ssl, int fd) {
 /* Full duplex with bounded queues, nonblocking SSL and socket operations.
  * No attempt to parse or rewrite HTTP: the backend retains responsibility
  * for framing, CGI, authentication, and responses. */
+/* Relay both directions with bounded buffers and nonblocking I/O. */
 static void relay(SSL* ssl, int tlsfd, int backend) {
     unsigned char inbound[BUFSZ], outbound[BUFSZ];
     size_t inlen = 0, outlen = 0;

@@ -567,7 +567,8 @@ void httpd_clear_ndelay(int fd) {
     }
 }
 
-/* Stable validators for regular files; do not use these for generated responses. */
+/* Use file metadata rather than reading the file again to compute a validator.
+ * Generated responses must not reuse this tag. */
 static void static_etag(httpd_conn* hc, char* out, size_t size) {
     (void) my_snprintf(out, size, "\"%llx-%llx-%llx\"",
         (unsigned long long) hc->sb.st_ino,
@@ -575,6 +576,7 @@ static void static_etag(httpd_conn* hc, char* out, size_t size) {
         (unsigned long long) hc->sb.st_mtime);
 }
 
+/* If-None-Match uses weak comparison for GET and HEAD. */
 static int etag_matches(const char* header, const char* etag) {
     const char* p = header;
     size_t n = strlen(etag);

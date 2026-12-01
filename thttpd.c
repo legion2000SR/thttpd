@@ -270,6 +270,7 @@ static void ddos_init_shared(void) {
     if (ddos_state == MAP_FAILED) { perror("ddos mmap"); exit(1); }
     memset(ddos_state, 0, sizeof(*ddos_state));
 }
+/* Remove the dead worker's active counts before reusing its slot. */
 static void ddos_reset_slot(int slot) {
     int i;
     if (!ddos_state) return;
@@ -401,7 +402,7 @@ static void handle_term(int sig) {
     exit(1);
 }
 
-/* SIGCHLD - a chile process exitted, so we need to reap the zombie */
+/* Reap exited children so they do not remain as zombies. */
 static void handle_chld(int sig) {
     const int oerrno = errno;
     pid_t pid;
