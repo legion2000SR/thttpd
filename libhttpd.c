@@ -2026,7 +2026,9 @@ int httpd_parse_request(httpd_conn* hc) {
                     for (digit = portsep + 1; *digit != '\0'; ++digit)
                         if (!isdigit((unsigned char) *digit))
                             break;
-                    if (digit == portsep + 1 || *digit != '\0') {
+                    if (digit == portsep + 1 || *digit != '\0' ||
+                            strtoul(portsep + 1, (char**) 0, 10) == 0 ||
+                            strtoul(portsep + 1, (char**) 0, 10) > 65535UL) {
                         httpd_send_err(hc, 400, httpd_err400title, "",
                                 httpd_err400form, "");
                         return -1;
@@ -2185,7 +2187,18 @@ int httpd_parse_request(httpd_conn* hc) {
 
     if (hc->one_one) {
         /* Check that HTTP/1.1 requests specify a host, as required. */
-        if (hc->reqhost[0] == '\0' && hc->hdrhost[0] == '\0') {
+        if (!saw_host || hc->hdrhost[0] == '\0') {
+            httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form,
+                    "");
+            return -1;
+        }
+
+        /* An absolute-form request target and Host must identify the same
+         ** authority.  Otherwise different components may route the request
+         ** to different virtual hosts (host-header confusion).
+         */
+        if (hc->reqhost[0] != '\0' &&
+                strcasecmp(hc->reqhost, hc->hdrhost) != 0) {
             httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form,
                     "");
             return -1;

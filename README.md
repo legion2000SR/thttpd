@@ -1205,3 +1205,17 @@ executable path, listening port and absolute document root even when started as
 The reexec is internal and does not change the configured worker privileges.
 The full titles are visible in `ps aux`; Linux `comm` remains limited to 15 bytes.
 If the self-reexec fails, thttpd continues with its original argument space.
+
+### Virtual-host authority validation (2026-12-01)
+
+The existing `vhost` mode maps a validated hostname to a directory under the
+configured document root; it is not nginx-style explicit `server` blocks.
+HTTP/1.1 requests require a Host header, including absolute-form requests.
+If an absolute-form request target supplies a different hostname from Host,
+the request is rejected with HTTP 400 rather than choosing either authority.
+Host port suffixes must be numeric and within 1–65535. Duplicate Host headers
+are rejected. These checks help prevent cross-vhost routing ambiguity.
+
+Unlike nginx, this implementation does not yet support named vhost blocks,
+explicit default_server routing, wildcard matching or per-vhost PHP-FPM pools.
+Do not treat the above validation as equivalent to nginx's vhost isolation.

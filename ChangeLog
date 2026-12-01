@@ -1,3 +1,9 @@
+2026-12-01  Virtual-host request authority hardening
+  - Require Host on HTTP/1.1 requests, including absolute-form targets.
+  - Reject conflicting absolute-form and Host authority names (HTTP 400).
+  - Reject Host port suffixes outside the TCP port range.
+  - Document scope and limitations in README.md.
+
 2026-11-30  Process title capacity and absolute executable path
 	* Reserve Linux argv title space with one-time self-reexec, preventing
 	  truncation of listener port and absolute document root in ps aux.
