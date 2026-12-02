@@ -52,3 +52,8 @@ install-exec-hook:
 	cp ssi $(CGIBINDIR)/ssi
 	rm -f $(CGIBINDIR)/phf
 	cp phf $(CGIBINDIR)/phf
+
+EXTRA_DIST = redirect.8 ssi.8
+
+uninstall-hook:
+	rm -f $(DESTDIR)$(CGIBINDIR)/redirect $(DESTDIR)$(CGIBINDIR)/ssi $(DESTDIR)$(CGIBINDIR)/phf
