@@ -28,7 +28,26 @@ jobs:
           git clone --depth 1 https://github.com/jacklicn/thttpd.git /tmp/upstream-thttpd
           cd /tmp/upstream-thttpd
           autoreconf -fiv
-          CFLAGS='-O2 -D_DEFAULT_SOURCE' ./configure
+          # The original sources use obsolete sigset(); provide a local
+          # compatibility shim without modifying the upstream repository.
+          cat > legacy-sigset.h <<'EOF'
+          #ifndef LEGACY_SIGSET_H
+          #define LEGACY_SIGSET_H
+          #include <signal.h>
+          static inline void (*thttpd_compat_sigset(int sig, void (*handler)(int)))(int)
+          {
+              struct sigaction action, old;
+              action.sa_handler = handler;
+              sigemptyset(&action.sa_mask);
+              action.sa_flags = 0;
+              if (sigaction(sig, &action, &old) == -1)
+                  return SIG_ERR;
+              return old.sa_handler;
+          }
+          #define sigset thttpd_compat_sigset
+          #endif
+          EOF
+          CFLAGS='-O2 -D_DEFAULT_SOURCE -include legacy-sigset.h' ./configure
           make -j2
       - name: Compare against jacklicn upstream
         run: |
