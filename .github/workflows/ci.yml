@@ -1,0 +1,35 @@
+name: Build and regression tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential clang python3 autoconf automake libtool libtool-bin
+      - name: Regenerate Autotools files
+        run: autoreconf -fiv
+      - name: Configure
+        run: CC=${{ matrix.compiler }} bash ./configure
+      - name: Build
+        run: make -j2
+      - name: HTTP regression
+        run: python3 tests/test_http_regression.py
+      - name: IPv6 loopback
+        run: python3 tests/test_ipv6_loopback.py
+      - name: Log rotation
+        run: python3 tests/test_log_rotation.py
+      - name: Verify clean source distribution
+        run: make distcheck
