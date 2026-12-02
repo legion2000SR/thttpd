@@ -1750,8 +1750,14 @@ static void read_config(char* filename) {
                 }
                 do_vhost = 1;
             } else if (strcasecmp(name, "vhost") == 0) {
-                no_value_required(name, value);
-                do_vhost = 1;
+                /* Accept vhost=0/1 while retaining the legacy bare switch. */
+                if (!value) do_vhost = 1;
+                else if (strcmp(value, "1") == 0) do_vhost = 1;
+                else if (strcmp(value, "0") == 0) do_vhost = 0;
+                else {
+                    fprintf(stderr, "%s: vhost must be 0 or 1\\n", argv0);
+                    exit(1);
+                }
             } else if (strcasecmp(name, "novhost") == 0) {
                 no_value_required(name, value);
                 do_vhost = 0;
