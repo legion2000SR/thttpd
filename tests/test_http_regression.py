@@ -28,7 +28,7 @@ class HTTPRegression(unittest.TestCase):
             s.bind(('127.0.0.1', 0))
             cls.port = s.getsockname()[1]
         cls.conf = cls.root / 'thttpd.conf'
-        cls.conf.write_text(f'port={cls.port}\nprotocol={getattr(cls, "protocol", "ipv4")}\ndir={cls.root}\nuser=nobody\nchroot=0\nworkers=1\nphp_enabled=0\nddos_enabled=0\n')
+        cls.conf.write_text(f'port={cls.port}\nprotocol={getattr(cls, "protocol", "ipv4")}\ndir={cls.root}\nuser=nobody\nchroot=0\nworkers=1\nphp_enabled=0\nddos_enabled=0\n' + ('vhost\n' if getattr(cls, 'vhost_enabled', False) else ''))
         cls.conf.chmod(0o644)
         def drop_privileges():
             if os.geteuid() == 0:
@@ -116,42 +116,18 @@ class HTTPRegression(unittest.TestCase):
 
 class LegacyVhostRegression(unittest.TestCase):
     """Security regression coverage for the existing directory-based vhost mode."""
+    vhost_enabled = True
+
     @classmethod
     def setUpClass(cls):
-        cls.protocol = 'ipv4'
+        # Prepare host roots before starting the daemon. Restarting an
+        # instrumented process during setup can stall and leak children.
         HTTPRegression.setUpClass.__func__(cls)
         for host, body in [('example.com', 'EXAMPLE_ONLY'), ('other.test', 'OTHER_ONLY')]:
             directory = cls.root / host
             directory.mkdir(mode=0o755)
             (directory / 'index.html').write_text(body + '\n')
             (directory / 'index.html').chmod(0o644)
-        # The base class has already started the daemon; restart it with
-        # legacy virtual-host mapping enabled.
-        cls.proc.terminate()
-        cls.proc.wait(timeout=3)
-        cls.proc.stderr.close()
-        with cls.conf.open('a') as config:
-            config.write('vhost\n')
-        def drop_privileges():
-            if os.geteuid() == 0:
-                acct = pwd.getpwnam('nobody')
-                os.setgroups([])
-                os.setgid(acct.pw_gid)
-                os.setuid(acct.pw_uid)
-        cls.proc = subprocess.Popen(
-            [str(SERVER), '-C', str(cls.conf), '-D'],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            preexec_fn=drop_privileges)
-        for _ in range(60):
-            if cls.proc.poll() is not None:
-                raise RuntimeError('vhost daemon exited: ' + cls.proc.stderr.read().decode(errors='replace'))
-            try:
-                with socket.create_connection(('127.0.0.1', cls.port), timeout=.1):
-                    break
-            except OSError:
-                time.sleep(.05)
-        else:
-            raise RuntimeError('vhost daemon did not start')
 
     request = HTTPRegression.request
 
