@@ -1560,6 +1560,7 @@ static void read_config(char* filename) {
     char* value;
     int runtime_rc;
     int chroot_seen = 0;
+    int explicit_vhost = -1;
 
     loaded_config = filename;
     fp = fopen(filename, "r");
@@ -1741,20 +1742,26 @@ static void read_config(char* filename) {
                     fprintf(stderr, "invalid or duplicate vhost_map: %s\n", value);
                     exit(1);
                 }
-                do_vhost = 1;
+                if (explicit_vhost < 0) do_vhost = 1;
             } else if (strcasecmp(name, "vhost_default") == 0) {
                 value_required(name, value);
                 if (httpd_set_vhost_default(value) != 0) {
                     fprintf(stderr, "invalid or duplicate vhost_default\n");
                     exit(1);
                 }
-                do_vhost = 1;
+                if (explicit_vhost < 0) do_vhost = 1;
             } else if (strcasecmp(name, "vhost") == 0) {
-                no_value_required(name, value);
-                do_vhost = 1;
+                /* Accept vhost=0/1 while retaining the legacy bare switch. */
+                if (!value) explicit_vhost = 1;
+                else if (strcmp(value, "1") == 0) explicit_vhost = 1;
+                else if (strcmp(value, "0") == 0) explicit_vhost = 0;
+                else {
+                    fprintf(stderr, "%s: vhost must be 0 or 1\n", argv0);
+                    exit(1);
+                }
             } else if (strcasecmp(name, "novhost") == 0) {
                 no_value_required(name, value);
-                do_vhost = 0;
+                explicit_vhost = 0;
             } else if (strcasecmp(name, "globalpasswd") == 0) {
                 no_value_required(name, value);
                 do_global_passwd = 1;
@@ -1783,6 +1790,7 @@ static void read_config(char* filename) {
 
     }
 
+    if (explicit_vhost >= 0) do_vhost = explicit_vhost;
     (void) fclose(fp);
 }
 
