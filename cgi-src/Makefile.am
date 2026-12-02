@@ -45,3 +45,5 @@ redirect_SOURCES = redirect.c
 ssi_SOURCES = ssi.c $(top_srcdir)/match.c
 phf_SOURCES = phf.c
 
+
+EXTRA_DIST = redirect.8 ssi.8
