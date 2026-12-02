@@ -26,11 +26,12 @@ dir=/var/www
 user=nobody
 chroot=1
 workers=4
+vhost=0
 fd_capacity=8192
 php_enabled=0
 ```
 
-For an already unprivileged daemon, use `chroot=0`. Prefer a dedicated service account and a document root not writable by the server. Root startup requires chroot and a non-root target account; Linux additionally enforces `no_new_privs`.
+Set `vhost=1` to enable virtual hosting or `vhost=0` to disable it. Legacy bare `vhost` and `novhost` switches remain supported. Command-line `-v` and `-nov` override the file setting. For an already unprivileged daemon, use `chroot=0`. Prefer a dedicated service account and a document root not writable by the server. Root startup requires chroot and a non-root target account; Linux additionally enforces `no_new_privs`.
 
 | Setting | Purpose |
 | --- | --- |
