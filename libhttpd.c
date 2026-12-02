@@ -135,10 +135,7 @@ static void send_response(httpd_conn* hc, int status, char* title,
         char* extraheads, char* form, char* arg);
 static void send_response_tail(httpd_conn* hc);
 static void defang(char* str, char* dfstr, int dfsize);
-#ifdef ERR_DIR
-static int send_err_file(httpd_conn* hc, int status, char* title,
-        char* extraheads, char* filename);
-#endif /* ERR_DIR */
+
 #ifdef AUTH_FILE
 static void send_authenticate(httpd_conn* hc, char* realm);
 static int b64_decode(const char* str, unsigned char* space, int size);
@@ -798,64 +795,124 @@ static void defang(char* str, char* dfstr, int dfsize) {
     *cp2 = '\0';
 }
 
-void httpd_send_err(httpd_conn* hc, int status, char* title, char* extraheads,
-        char* form, char* arg) {
-#ifdef ERR_DIR
 
-    char filename[1000];
+/* Runtime error-page policy. Paths are relative to the document root. */
+static int custom_errors_enabled = 1;
+static char custom_error_dir[256] = "errors";
+static char custom_error_paths[600][256];
 
-    /* Try virtual host error page. */
-    if (hc->hs->vhost && hc->hostdir[0] != '\0') {
-        (void) my_snprintf(filename, sizeof(filename), "%s/%s/err%d.html",
-                hc->hostdir, ERR_DIR, status);
-        if (send_err_file(hc, status, title, extraheads, filename))
-            return;
+static int safe_error_path(const char* path) {
+    const char* p = path;
+    size_t n;
+    if (!p || !*p || *p == '/' || strlen(p) >= 256) return 0;
+    while (*p) {
+        const char* component = p;
+        while (*p && *p != '/') {
+            if (!isalnum((unsigned char)*p) && *p != '_' && *p != '-' && *p != '.') return 0;
+            ++p;
+        }
+        n = (size_t)(p - component);
+        if (!n || (n == 1 && component[0] == '.') ||
+            (n == 2 && component[0] == '.' && component[1] == '.')) return 0;
+        if (*p == '/' && !*++p) return 0;
     }
-
-    /* Try server-wide error page. */
-    (void) my_snprintf(filename, sizeof(filename), "%s/err%d.html", ERR_DIR,
-            status);
-    if (send_err_file(hc, status, title, extraheads, filename))
-        return;
-
-    /* Fall back on built-in error page. */
-    send_response(hc, status, title, extraheads, form, arg);
-
-#else /* ERR_DIR */
-
-    send_response( hc, status, title, extraheads, form, arg );
-
-#endif /* ERR_DIR */
+    return 1;
 }
 
-#ifdef ERR_DIR
+int httpd_set_error_pages_enabled(int enabled) {
+    custom_errors_enabled = !!enabled;
+    return 0;
+}
+int httpd_set_error_directory(const char* path) {
+    if (!safe_error_path(path)) return -1;
+    strcpy(custom_error_dir, path);
+    return 0;
+}
+int httpd_set_error_page(int status, const char* path) {
+    if (status < 400 || status >= 600 || !safe_error_path(path)) return -1;
+    strcpy(custom_error_paths[status], path);
+    return 0;
+}
+
+/* Walk from the server's working directory; never follow symlinks at
+ * any level. Do not open devices, pipes, or unbounded error documents. */
+static int open_error_document(const char* path) {
+    char copy[1024], *part, *next;
+    int dirfd, fd, flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+    struct stat st;
+    if (!path || strlen(path) >= sizeof(copy) || !safe_error_path(path))
+        return -1;
+    strcpy(copy, path);
+    dirfd = open(".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dirfd < 0) return -1;
+    part = copy;
+    while ((next = strchr(part, '/')) != NULL) {
+        *next = '\0';
+        fd = openat(dirfd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        close(dirfd);
+        if (fd < 0) return -1;
+        dirfd = fd;
+        part = next + 1;
+    }
+    fd = openat(dirfd, part, flags);
+    close(dirfd);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || st.st_size > 65536) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static int send_err_file(httpd_conn* hc, int status, char* title,
-        char* extraheads, char* filename) {
+        char* extraheads, const char* filename) {
+    int fd;
     FILE* fp;
     char buf[1000];
     size_t r;
-
-    fp = fopen(filename, "r");
-    if (fp == (FILE*) 0)
-        return 0;
+    fd = open_error_document(filename);
+    if (fd < 0) return 0;
+    fp = fdopen(fd, "r");
+    if (!fp) { close(fd); return 0; }
     send_mime(hc, status, title, "", extraheads, "text/html; charset=%s",
-            (off_t) - 1, (time_t) 0);
-    for (;;) {
-        r = fread(buf, 1, sizeof(buf) - 1, fp);
-        if (r == 0)
-            break;
+            (off_t) -1, (time_t) 0);
+    while ((r = fread(buf, 1, sizeof(buf) - 1, fp)) > 0) {
         buf[r] = '\0';
         add_response(hc, buf);
     }
-    (void) fclose(fp);
-
+    fclose(fp);
 #ifdef ERR_APPEND_SERVER_INFO
     send_response_tail(hc);
-#endif /* ERR_APPEND_SERVER_INFO */
-
+#endif
     return 1;
 }
-#endif /* ERR_DIR */
+
+void httpd_send_err(httpd_conn* hc, int status, char* title, char* extraheads,
+        char* form, char* arg) {
+    char filename[1024], relative[512];
+    const char* configured;
+    int n;
+    if (custom_errors_enabled && status >= 400 && status < 600) {
+        configured = custom_error_paths[status];
+        if (*configured) {
+            n = snprintf(relative, sizeof(relative), "%s", configured);
+        } else {
+            n = snprintf(relative, sizeof(relative), "%s/err%d.html",
+                    custom_error_dir, status);
+        }
+        if (n > 0 && (size_t)n < sizeof(relative)) {
+            if (hc->hs->vhost && hc->hostdir[0] != '\0') {
+                n = snprintf(filename, sizeof(filename), "%s/%s",
+                        hc->hostdir, relative);
+                if (n > 0 && (size_t)n < sizeof(filename) &&
+                    send_err_file(hc, status, title, extraheads, filename)) return;
+            }
+            if (send_err_file(hc, status, title, extraheads, relative)) return;
+        }
+    }
+    send_response(hc, status, title, extraheads, form, arg);
+}
 
 #ifdef AUTH_FILE
 
