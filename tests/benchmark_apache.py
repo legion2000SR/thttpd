@@ -90,7 +90,7 @@ def main():
     args = parser.parse_args()
     if args.requests < 1 or any(n < 1 for n in args.concurrency):
         parser.error("requests and concurrency must be positive")
-    if not SERVER.is_file() or not shutil.which("apache"):
+    if not SERVER.is_file() or not shutil.which("apache2"):
         parser.error("Build ./thttpd and install apache first")
     with tempfile.TemporaryDirectory(prefix="thttpd-bench-") as temp:
         root = pathlib.Path(temp)
