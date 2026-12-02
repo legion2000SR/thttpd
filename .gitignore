@@ -1,0 +1,30 @@
+# Local build products (not part of the source distribution)
+.deps/
+*.Po
+*.Plo
+*.o
+*.lo
+*.la
+.libs/
+autom4te.cache/
+Makefile
+config.log
+config.status
+config.h
+autoconf.h
+stamp-h1
+libtool
+
+# Built server and helper executables
+/thttpd
+/thttpd-tls
+/cgi-src/phf
+/cgi-src/redirect
+/cgi-src/ssi
+/extras/htpasswd
+/extras/makeweb
+
+# Editor and Autotools backup files
+*~
+*.swp
+*.swo
