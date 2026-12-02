@@ -264,6 +264,37 @@ fdwatch_add_fd( int fd, void* client_data, int rw )
 }
 
 
+/* Change interest in place on epoll; preserve the portable fallback. */
+void
+fdwatch_change_fd( int fd, void* client_data, int rw )
+{
+    if ( fd < 0 || fd >= nfiles || fd_rw[fd] == -1 ||
+         ( rw != FDW_READ && rw != FDW_WRITE ) )
+    {
+        syslog( LOG_ERR, "invalid fd or mode in fdwatch_change_fd (%d)", fd );
+        return;
+    }
+#ifdef HAVE_EPOLL
+    {
+        struct epoll_event ev;
+        memset( &ev, 0, sizeof(ev) );
+        ev.data.fd = fd;
+        ev.events = rw == FDW_READ ? EPOLLIN : EPOLLOUT;
+        if ( epoll_ctl( ep_fd, EPOLL_CTL_MOD, fd, &ev ) < 0 )
+        {
+            syslog( LOG_ERR, "epoll MOD failed for fd %d", fd );
+            return;
+        }
+        fd_rw[fd] = rw;
+        fd_data[fd] = client_data;
+    }
+#else
+    fdwatch_del_fd( fd );
+    fdwatch_add_fd( fd, client_data, rw );
+#endif
+}
+
+
 /* Remove a descriptor from the watch list. */
 void
 fdwatch_del_fd( int fd )
