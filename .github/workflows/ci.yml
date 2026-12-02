@@ -33,3 +33,28 @@ jobs:
         run: python3 tests/test_log_rotation.py
       - name: Verify clean source distribution
         run: make distcheck
+
+  sanitizers:
+    name: AddressSanitizer and UndefinedBehaviorSanitizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential python3 autoconf automake libtool libtool-bin
+      - name: Regenerate Autotools files
+        run: autoreconf -fiv
+      - name: Configure with sanitizers
+        env:
+          CC: gcc
+          CFLAGS: -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
+          LDFLAGS: -fsanitize=address,undefined
+        run: bash ./configure
+      - name: Build with sanitizers
+        run: make -j2
+      - name: HTTP regression with sanitizers
+        run: python3 tests/test_http_regression.py
+      - name: IPv6 loopback with sanitizers
+        run: python3 tests/test_ipv6_loopback.py
+      - name: Log rotation with sanitizers
+        run: python3 tests/test_log_rotation.py
