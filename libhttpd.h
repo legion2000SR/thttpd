@@ -255,6 +255,9 @@ void httpd_destroy_conn( httpd_conn* hc );
 
 
 /* Send an error message back to the client. */
+int httpd_set_error_pages_enabled(int enabled);
+int httpd_set_error_directory(const char* path);
+int httpd_set_error_page(int status, const char* path);
 void httpd_send_err(
     httpd_conn* hc, int status, char* title, char* extraheads, char* form,
     char* arg );
