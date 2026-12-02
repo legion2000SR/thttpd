@@ -195,6 +195,10 @@ static char* url_pattern;
 static int no_empty_referrers;
 static char* local_pattern;
 static char* logfile;
+static unsigned long long log_rotate_size = 0;
+static int log_rotate_keep = 5;
+static int log_rotate_lock_fd = -1;
+static time_t log_rotate_checked = 0;
 static char* throttlefile;
 static char* hostname;
 static char* pidfile;
@@ -525,6 +529,142 @@ static void handle_alrm(int sig) {
     errno = oerrno;
 }
 
+/* Never follow links in the log directory.  Rotation is deliberately
+ * disabled if the directory is writable by anyone except its owner. */
+static int
+log_directory(char *name, size_t len, char *base, size_t base_len)
+{
+    const char *slash;
+    struct stat st;
+    int fd;
+    if (!logfile || (slash = strrchr(logfile, '/')) == NULL ||
+        slash[1] == '\0' || strlen(slash + 1) >= base_len ||
+        (size_t)(slash - logfile) + 1 >= len) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(name, logfile, (size_t)(slash - logfile));
+    name[slash - logfile] = '\0';
+    if (!name[0]) strcpy(name, "/");
+    strcpy(base, slash + 1);
+    fd = open(name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) || !S_ISDIR(st.st_mode) ||
+        (st.st_mode & 0022) || (st.st_uid != 0 && st.st_uid != geteuid())) {
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    return fd;
+}
+
+static int
+log_entry_stat(int dirfd, const char *name, struct stat *st)
+{
+    if (fstatat(dirfd, name, st, AT_SYMLINK_NOFOLLOW) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(st->st_mode) || st->st_nlink != 1 ||
+        st->st_uid != geteuid()) {
+        errno = EPERM;
+        return -1;
+    }
+    return 1;
+}
+
+static FILE *
+open_safe_log(void)
+{
+    char directory[MAXPATHLEN + 1], base[MAXPATHLEN + 1];
+    struct stat st;
+    int dirfd, fd;
+    FILE *fp;
+    dirfd = log_directory(directory, sizeof(directory), base, sizeof(base));
+    if (dirfd < 0) return NULL;
+    fd = openat(dirfd, base, O_WRONLY | O_APPEND | O_CREAT |
+                O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    close(dirfd);
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        st.st_uid != geteuid()) {
+        close(fd);
+        errno = EPERM;
+        return NULL;
+    }
+    fp = fdopen(fd, "a");
+    if (!fp) close(fd);
+    return fp;
+}
+
+static void
+rotate_logfile(void)
+{
+    char directory[MAXPATHLEN + 1], base[MAXPATHLEN + 1];
+    char from[MAXPATHLEN + 48], to[MAXPATHLEN + 48];
+    struct stat current, opened;
+    struct flock lock;
+    int dirfd = -1, status, n, rotated = 0;
+    FILE *fp;
+    time_t now;
+
+    if (!log_rotate_size || log_rotate_lock_fd < 0 || no_log ||
+        !hs || !hs->logfp || !logfile) return;
+    now = time(NULL);
+    if (now == log_rotate_checked) return;
+    log_rotate_checked = now;
+    memset(&lock, 0, sizeof(lock));
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    if (fcntl(log_rotate_lock_fd, F_SETLK, &lock) != 0) return;
+
+    dirfd = log_directory(directory, sizeof(directory), base, sizeof(base));
+    if (dirfd < 0) goto failure;
+    status = log_entry_stat(dirfd, base, &current);
+    if (status < 0) goto failure;
+    if (status == 1 && (unsigned long long)current.st_size >= log_rotate_size) {
+        /* Validate the complete rotation chain before changing anything. */
+        for (n = 1; n <= log_rotate_keep; ++n) {
+            if (snprintf(from, sizeof(from), "%s.%d", base, n) >= (int)sizeof(from) ||
+                log_entry_stat(dirfd, from, &opened) < 0) goto failure;
+        }
+        for (n = log_rotate_keep; n >= 1; --n) {
+            if (snprintf(from, sizeof(from), "%s.%d", base, n) >= (int)sizeof(from)) goto failure;
+            if (n == log_rotate_keep) {
+                if (unlinkat(dirfd, from, 0) && errno != ENOENT) goto failure;
+            } else {
+                if (snprintf(to, sizeof(to), "%s.%d", base, n + 1) >= (int)sizeof(to)) goto failure;
+                if (renameat(dirfd, from, dirfd, to) && errno != ENOENT) goto failure;
+            }
+        }
+        if (log_rotate_keep > 0) {
+            if (snprintf(to, sizeof(to), "%s.1", base) >= (int)sizeof(to) ||
+                renameat(dirfd, base, dirfd, to) != 0) goto failure;
+        } else if (unlinkat(dirfd, base, 0) != 0) goto failure;
+        rotated = 1;
+    }
+    status = log_entry_stat(dirfd, base, &current);
+    if (status < 0 || fstat(fileno(hs->logfp), &opened) != 0) goto failure;
+    if (rotated || status == 0 || current.st_dev != opened.st_dev ||
+        current.st_ino != opened.st_ino) {
+        fp = open_safe_log();
+        if (!fp) goto failure;
+        httpd_set_logfp(hs, fp);
+    }
+    goto done;
+failure:
+    syslog(LOG_ERR, "secure access log rotation failed: %m");
+done:
+    if (dirfd >= 0) close(dirfd);
+    lock.l_type = F_UNLCK;
+    if (fcntl(log_rotate_lock_fd, F_SETLK, &lock) != 0)
+        syslog(LOG_ERR, "access log rotation unlock failed: %m");
+}
+
+static void rotate_log_timer(ClientData data, struct timeval *now) {
+    (void)data;
+    (void)now;
+    rotate_logfile();
+}
+
 static void re_open_logfile(void) {
     FILE* logfp;
 
@@ -534,7 +674,7 @@ static void re_open_logfile(void) {
     /* Re-open the log file. */
     if (logfile != (char*) 0 && strcmp(logfile, "-") != 0) {
         syslog(LOG_NOTICE, "re-opening logfile");
-        logfp = fopen(logfile, "a");
+        logfp = log_rotate_size ? open_safe_log() : fopen(logfile, "a");
         if (logfp == (FILE*) 0) {
             syslog(LOG_CRIT, "re-opening %.80s - %m", logfile);
             return;
@@ -631,6 +771,27 @@ int main(int argc, char** argv) {
         gid = pwd->pw_gid;
     }
 
+    if (log_rotate_size != 0 && logfile != NULL &&
+        strcmp(logfile, "-") != 0 && strcmp(logfile, "/dev/null") != 0) {
+        char lockpath[MAXPATHLEN + 48];
+        if (snprintf(lockpath, sizeof(lockpath), "%s.rotate.lock", logfile) >= (int)sizeof(lockpath)) {
+            fprintf(stderr, "log rotation lock path too long\n");
+            exit(1);
+        }
+        log_rotate_lock_fd = open(lockpath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (log_rotate_lock_fd < 0) { perror("log rotation lock"); exit(1); }
+        {
+            struct stat lockst;
+            if (fstat(log_rotate_lock_fd, &lockst) || !S_ISREG(lockst.st_mode) ||
+                lockst.st_nlink != 1 || (lockst.st_mode & 0077)) {
+                fprintf(stderr, "unsafe log rotation lock file\n"); exit(1);
+            }
+        }
+        if (getuid() == 0 && fchown(log_rotate_lock_fd, uid, gid) != 0) {
+            perror("chown log rotation lock"); exit(1);
+        }
+    }
+
     /* Log file. */
     if (logfile != (char*) 0) {
         if (strcmp(logfile, "/dev/null") == 0) {
@@ -639,7 +800,7 @@ int main(int argc, char** argv) {
         } else if (strcmp(logfile, "-") == 0)
             logfp = stdout;
         else {
-            logfp = fopen(logfile, "a");
+            logfp = log_rotate_size ? open_safe_log() : fopen(logfile, "a");
             if (logfp == (FILE*) 0) {
                 syslog(LOG_CRIT, "%.80s - %m", logfile);
                 perror(logfile);
@@ -1087,6 +1248,13 @@ worker_event_loop: ;
             fdwatch_add_fd(hs->listen6_fd, (void*) 0, FDW_READ);
     }
 
+    if (log_rotate_size != 0 && log_rotate_lock_fd >= 0 &&
+        tmr_create((struct timeval*)0, rotate_log_timer, JunkClientData,
+                   1000L, 1) == (Timer*)0) {
+        syslog(LOG_CRIT, "cannot create log rotation timer");
+        exit(1);
+    }
+
     /* Main loop. */
     (void) gettimeofday(&tv, (struct timezone*) 0);
     while ((!terminate) || num_connects > 0) {
@@ -1517,6 +1685,28 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "logfile") == 0) {
                 value_required(name, value);
                 logfile = e_strdup(value);
+            } else if (strcasecmp(name, "log_rotate_size") == 0) {
+                char *end;
+                unsigned long long mb;
+                value_required(name, value);
+                errno = 0;
+                mb = strtoull(value, &end, 10);
+                if (errno || end == value || *end || mb > 1048576ULL) {
+                    fprintf(stderr, "invalid log_rotate_size (MiB): %s\n", value);
+                    exit(1);
+                }
+                log_rotate_size = mb * 1024ULL * 1024ULL;
+            } else if (strcasecmp(name, "log_rotate_keep") == 0) {
+                char *end;
+                long count;
+                value_required(name, value);
+                errno = 0;
+                count = strtol(value, &end, 10);
+                if (errno || end == value || *end || count < 1 || count > 100) {
+                    fprintf(stderr, "invalid log_rotate_keep: %s\n", value);
+                    exit(1);
+                }
+                log_rotate_keep = (int)count;
             } else if (strcasecmp(name, "vhost") == 0) {
                 no_value_required(name, value);
                 do_vhost = 1;

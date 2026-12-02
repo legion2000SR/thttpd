@@ -1,3 +1,12 @@
+2026-12-02  Secure log rotation: reject symlinks and unsafe directories,
+            validate file ownership and types, check filesystem failures,
+            and reopen access logs with no-follow descriptor operations.
+
+2026-12-02  Built-in access log rotation
+	Add size-based rotation with numbered backups, per-process file locks,
+	and automatic log reopen across prefork workers.
+	Add configuration and integration test.
+
 2026-12-01  Documentation and source readability
 	Consolidate the README into a current user guide and clarify source comments.
 	No intended runtime behaviour changes.

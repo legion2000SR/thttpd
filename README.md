@@ -40,6 +40,7 @@ For an already unprivileged daemon, use `chroot=0`. Prefer a dedicated service a
 | `workers` | 1–64 event-loop processes; default 1 |
 | `fd_capacity` | Per-worker descriptor table capacity, default 8192; range 64–1048576, subject to OS limits |
 | `logfile`, `pidfile` | Optional access log and PID file |
+| `log_rotate_size`, `log_rotate_keep` | Built-in size-based log rotation (MiB; default disabled, 5 backups) |
 | `max_age` | Cache lifetime in seconds |
 | `cgipat`, `cgilimit` | CGI path pattern and concurrency limit |
 | `throttles` | URL bandwidth throttle file |
@@ -1356,3 +1357,35 @@ management are not introduced by this test-only update.
 Regular static-file responses expose an ETag based on inode, size and modification time. GET and HEAD requests with matching If-None-Match return HTTP 304. This is a lightweight validator, not a cryptographic content hash; files rewritten with identical size and modification timestamp may retain the same validator.
 
 Roadmap status: HTTP/2, reverse proxying, ACME, graceful reload, adaptive workers and other planned features remain unimplemented in this update.
+
+### Built-in access log rotation
+
+Enable rotation without cron or an external logrotate script:
+
+```ini
+logfile=/var/log/thttpd/access.log
+log_rotate_size=100
+log_rotate_keep=5
+```
+
+Workers check the access log once per second and rotate it when it reaches
+100 MiB, keeping `access.log.1` through `access.log.5`. A persistent
+`access.log.rotate.lock` file coordinates workers. The access log directory
+must be writable by the server's unprivileged user, including when chroot
+is enabled; the log path must be accessible from inside the chroot. Rotation
+is disabled when `log_rotate_size=0` (the default). The server does not
+compress backups or rotate syslog output. A size threshold may be exceeded
+briefly under load, and the log file can contain a few entries from workers
+that have not yet reopened it.
+
+### Secure log rotation
+
+When `log_rotate_size` is enabled, thttpd rejects symlinked access logs and
+rotation lock files, non-regular files, multiply-linked log files, and unsafe
+log-directory permissions. The directory must be owned by root or the server
+user and must not be group- or world-writable. The access log must be owned by
+the effective worker user. Rotation uses directory-relative file operations,
+checks backup entries before replacing them, and reports filesystem errors to
+syslog. Log rotation still requires a directory accessible inside the chroot.
+Keep the log directory inaccessible to untrusted users; this is not a substitute
+for isolating the service account or for external security review.
