@@ -1,6 +1,6 @@
 /* libhttpd.h - defines for libhttpd
 **
-** Copyright © 1995,1998,1999,2000,2001 by Jef Poskanzer <jef@mail.acme.com>.
+** Copyright Â© 1995,1998,1999,2000,2001 by Jef Poskanzer <jef@mail.acme.com>.
 ** All rights reserved.
 **
 ** Redistribution and use in source and binary forms, with or without
@@ -179,6 +179,11 @@ httpd_server* httpd_initialize(
     char* p3p, int max_age, char* cwd, int no_log, FILE* logfp,
     int no_symlink_check, int vhost, int global_passwd, char* url_pattern,
     char* local_pattern, int no_empty_referrers );
+
+/* Named virtual hosts use directories relative to the document root.
+ * A configured map rejects unknown hosts unless a default is provided. */
+int httpd_add_named_vhost(const char* host, const char* directory);
+int httpd_set_vhost_default(const char* directory);
 
 /* Change the log file. */
 void httpd_set_logfp( httpd_server* hs, FILE* logfp );
