@@ -2292,7 +2292,11 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-    fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE);
+    /* A failed interest change must not strand a live connection. */
+    if (fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE) < 0) {
+        clear_connection(c, tvP);
+        return;
+    }
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
