@@ -1,0 +1,39 @@
+# Generated build output
+.deps/
+**/.deps/
+autom4te.cache/
+*.o
+*.lo
+*.la
+.libs/
+**/.libs/
+Makefile
+**/Makefile
+config.log
+config.status
+config.h
+autoconf.h
+libtool
+stamp-h1
+*.log
+*.tmp
+*~
+*.swp
+*.swo
+
+# Locally built executables
+/thttpd
+/thttpd-tls
+/cgi-src/phf
+/cgi-src/redirect
+/cgi-src/ssi
+/extras/htpasswd
+/extras/makeweb
+
+# Test/runtime artifacts
+__pycache__/
+*.pyc
+*.pid
+*.core
+core
+core.*
