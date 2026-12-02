@@ -21,7 +21,7 @@ jobs:
       - name: Build thttpd
         run: autoreconf -fiv && bash ./configure && make -j2
       - name: Compare static HTTP performance
-        run: python3 tests/benchmark_nginx.py --requests 300 --concurrency 1 10 30 | tee benchmark-results.json
+        run: set -o pipefail; python3 tests/benchmark_nginx.py --requests 1000 --rounds 3 --concurrency 1 10 30 100 500 | tee benchmark-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: nginx-comparison
