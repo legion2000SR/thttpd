@@ -2292,8 +2292,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-    fdwatch_del_fd(hc->conn_fd);
-    fdwatch_add_fd(hc->conn_fd, c, FDW_WRITE);
+    fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE);
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
