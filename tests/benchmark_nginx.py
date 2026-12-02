@@ -35,7 +35,7 @@ def rss_kb(pid):
     return None
 
 
-def get(port):
+def get(port, expected_size):
     start = time.perf_counter()
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         sock.settimeout(5)
@@ -48,16 +48,16 @@ def get(port):
             response.extend(block)
     elapsed = time.perf_counter() - start
     head, sep, body = bytes(response).partition(b"\r\n\r\n")
-    if not sep or b" 200 " not in head.split(b"\r\n", 1)[0] or len(body) != 4096:
+    if not sep or b" 200 " not in head.split(b"\r\n", 1)[0] or len(body) != expected_size:
         raise RuntimeError(f"Unexpected HTTP response: {head[:100]!r}, body={len(body)}")
     return elapsed
 
 
-def benchmark(port, requests, concurrency):
+def benchmark(port, requests, concurrency, expected_size):
     with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-        list(pool.map(lambda _: get(port), range(min(25, requests))))
+        list(pool.map(lambda _: get(port, expected_size), range(min(25, requests))))
         start = time.perf_counter()
-        latencies = list(pool.map(lambda _: get(port), range(requests)))
+        latencies = list(pool.map(lambda _: get(port, expected_size), range(requests)))
         duration = time.perf_counter() - start
     ordered = sorted(latencies)
     return {
@@ -86,9 +86,12 @@ def run_process(command, port, cwd=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--requests", type=int, default=1000)
+    parser.add_argument("--payload-size", type=int, default=4096)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 10, 30, 100, 500])
     args = parser.parse_args()
+    if args.payload_size < 1 or args.payload_size > 16 * 1024 * 1024:
+        parser.error("payload-size must be between 1 byte and 16 MiB")
     if args.requests < 1 or args.rounds < 1 or any(n < 1 for n in args.concurrency):
         parser.error("requests and concurrency must be positive")
     if not SERVER.is_file() or not shutil.which("nginx"):
@@ -98,7 +101,7 @@ def main():
         root.chmod(0o755)
         www = root / "www"
         www.mkdir(mode=0o755)
-        (www / "payload.bin").write_bytes(b"x" * 4096)
+        (www / "payload.bin").write_bytes(b"x" * args.payload_size)
         results = {}
         for round_index in range(args.rounds):
           for name in (("thttpd", "nginx") if round_index % 2 == 0 else ("nginx", "thttpd")):
@@ -127,7 +130,7 @@ def main():
               try:
                   results.setdefault(name, {"rounds": []})["rounds"].append({
                       "rss_kb_main_process": rss_kb(proc.pid),
-                      "runs": [benchmark(port, args.requests, n) for n in args.concurrency],
+                      "runs": [benchmark(port, args.requests, n, args.payload_size) for n in args.concurrency],
                   })
               finally:
                   proc.terminate()
@@ -143,7 +146,7 @@ def main():
                     for round_data in entry["rounds"]), 1)
                 for i, n in enumerate(args.concurrency)
             }
-        print(json.dumps(results, indent=2))
+        print(json.dumps({"payload_size": args.payload_size, "results": results}, indent=2))
         print("Note: nginx master RSS excludes workers; compare total process RSS separately.")
         print("Alternating rounds reduce ordering bias; shared-runner results remain indicative.")
 
