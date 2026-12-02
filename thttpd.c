@@ -1707,6 +1707,48 @@ static void read_config(char* filename) {
                     exit(1);
                 }
                 log_rotate_keep = (int)count;
+            } else if (strcasecmp(name, "error_pages") == 0) {
+                value_required(name, value);
+                if (strcmp(value, "1") == 0) httpd_set_error_pages_enabled(1);
+                else if (strcmp(value, "0") == 0) httpd_set_error_pages_enabled(0);
+                else { fprintf(stderr, "error_pages must be 0 or 1\n"); exit(1); }
+            } else if (strcasecmp(name, "error_directory") == 0) {
+                value_required(name, value);
+                if (httpd_set_error_directory(value) != 0) {
+                    fprintf(stderr, "invalid error_directory\n"); exit(1);
+                }
+            } else if (strncasecmp(name, "error_page_", 11) == 0) {
+                const char* suffix = name + 11;
+                int status;
+                value_required(name, value);
+                if (strlen(suffix) != 3 || strspn(suffix, "0123456789") != 3) {
+                    fprintf(stderr, "invalid error_page status\n"); exit(1);
+                }
+                status = atoi(suffix);
+                if (httpd_set_error_page(status, value) != 0) {
+                    fprintf(stderr, "invalid custom error page path or status\n"); exit(1);
+                }
+            } else if (strcasecmp(name, "vhost_map") == 0) {
+                char* separator;
+                value_required(name, value);
+                separator = strchr(value, ':');
+                if (!separator || separator == value || !separator[1]) {
+                    fprintf(stderr, "vhost_map expects hostname:directory\n");
+                    exit(1);
+                }
+                *separator = '\0';
+                if (httpd_add_named_vhost(value, separator + 1) != 0) {
+                    fprintf(stderr, "invalid or duplicate vhost_map: %s\n", value);
+                    exit(1);
+                }
+                do_vhost = 1;
+            } else if (strcasecmp(name, "vhost_default") == 0) {
+                value_required(name, value);
+                if (httpd_set_vhost_default(value) != 0) {
+                    fprintf(stderr, "invalid or duplicate vhost_default\n");
+                    exit(1);
+                }
+                do_vhost = 1;
             } else if (strcasecmp(name, "vhost") == 0) {
                 no_value_required(name, value);
                 do_vhost = 1;

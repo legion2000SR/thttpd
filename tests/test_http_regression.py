@@ -28,7 +28,7 @@ class HTTPRegression(unittest.TestCase):
             s.bind(('127.0.0.1', 0))
             cls.port = s.getsockname()[1]
         cls.conf = cls.root / 'thttpd.conf'
-        cls.conf.write_text(f'port={cls.port}\nprotocol={getattr(cls, "protocol", "ipv4")}\ndir={cls.root}\nuser=nobody\nchroot=0\nworkers=1\nphp_enabled=0\nddos_enabled=0\n')
+        cls.conf.write_text(f'port={cls.port}\nprotocol={getattr(cls, "protocol", "ipv4")}\ndir={cls.root}\nuser=nobody\nchroot=0\nworkers=1\nphp_enabled=0\nddos_enabled=0\n' + ('vhost\n' if getattr(cls, 'vhost_enabled', False) else ''))
         cls.conf.chmod(0o644)
         def drop_privileges():
             if os.geteuid() == 0:
@@ -113,6 +113,56 @@ class HTTPRegression(unittest.TestCase):
     def test_conflicting_absolute_authority(self):
         r = self.request(b'GET http://example.org/index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         self.assertIn(b'400', r.split(b'\r\n', 1)[0])
+
+class LegacyVhostRegression(unittest.TestCase):
+    """Security regression coverage for the existing directory-based vhost mode."""
+    vhost_enabled = True
+
+    @classmethod
+    def setUpClass(cls):
+        # Prepare host roots before starting the daemon. Restarting an
+        # instrumented process during setup can stall and leak children.
+        HTTPRegression.setUpClass.__func__(cls)
+        for host, body in [('example.com', 'EXAMPLE_ONLY'), ('other.test', 'OTHER_ONLY')]:
+            directory = cls.root / host
+            directory.mkdir(mode=0o755)
+            (directory / 'index.html').write_text(body + '\n')
+            (directory / 'index.html').chmod(0o644)
+
+    request = HTTPRegression.request
+
+    @classmethod
+    def tearDownClass(cls):
+        HTTPRegression.tearDownClass.__func__(cls)
+
+    def test_vhosts_do_not_cross_serve_content(self):
+        for host, expected, forbidden in [
+            ('example.com', b'EXAMPLE_ONLY', b'OTHER_ONLY'),
+            ('other.test', b'OTHER_ONLY', b'EXAMPLE_ONLY')]:
+            response = self.request(
+                b'GET /index.html HTTP/1.1\r\nHost: ' +
+                host.encode('ascii') + b'\r\n\r\n')
+            self.assertIn(b'200', response.split(b'\r\n', 1)[0])
+            self.assertIn(expected, response)
+            self.assertNotIn(forbidden, response)
+
+    def test_invalid_authorities_cannot_select_vhost(self):
+        for host in [b'../example.com', b'example.com/..',
+                     b'example.com%2f..', b'example.com:99999',
+                     b'-example.com', b'example..com']:
+            with self.subTest(host=host):
+                response = self.request(
+                    b'GET /index.html HTTP/1.1\r\nHost: ' +
+                    host + b'\r\n\r\n')
+                self.assertNotIn(b'EXAMPLE_ONLY', response)
+                self.assertNotIn(b'OTHER_ONLY', response)
+
+    def test_unknown_vhost_does_not_fall_back_to_root(self):
+        response = self.request(
+            b'GET /index.html HTTP/1.1\r\nHost: unknown.test\r\n\r\n')
+        self.assertNotIn(b'REGRESSION_OK', response)
+        self.assertNotIn(b'EXAMPLE_ONLY', response)
+        self.assertNotIn(b'OTHER_ONLY', response)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -135,10 +135,7 @@ static void send_response(httpd_conn* hc, int status, char* title,
         char* extraheads, char* form, char* arg);
 static void send_response_tail(httpd_conn* hc);
 static void defang(char* str, char* dfstr, int dfsize);
-#ifdef ERR_DIR
-static int send_err_file(httpd_conn* hc, int status, char* title,
-        char* extraheads, char* filename);
-#endif /* ERR_DIR */
+
 #ifdef AUTH_FILE
 static void send_authenticate(httpd_conn* hc, char* realm);
 static int b64_decode(const char* str, unsigned char* space, int size);
@@ -798,64 +795,124 @@ static void defang(char* str, char* dfstr, int dfsize) {
     *cp2 = '\0';
 }
 
-void httpd_send_err(httpd_conn* hc, int status, char* title, char* extraheads,
-        char* form, char* arg) {
-#ifdef ERR_DIR
 
-    char filename[1000];
+/* Runtime error-page policy. Paths are relative to the document root. */
+static int custom_errors_enabled = 1;
+static char custom_error_dir[256] = "errors";
+static char custom_error_paths[600][256];
 
-    /* Try virtual host error page. */
-    if (hc->hs->vhost && hc->hostdir[0] != '\0') {
-        (void) my_snprintf(filename, sizeof(filename), "%s/%s/err%d.html",
-                hc->hostdir, ERR_DIR, status);
-        if (send_err_file(hc, status, title, extraheads, filename))
-            return;
+static int safe_error_path(const char* path) {
+    const char* p = path;
+    size_t n;
+    if (!p || !*p || *p == '/' || strlen(p) >= 256) return 0;
+    while (*p) {
+        const char* component = p;
+        while (*p && *p != '/') {
+            if (!isalnum((unsigned char)*p) && *p != '_' && *p != '-' && *p != '.') return 0;
+            ++p;
+        }
+        n = (size_t)(p - component);
+        if (!n || (n == 1 && component[0] == '.') ||
+            (n == 2 && component[0] == '.' && component[1] == '.')) return 0;
+        if (*p == '/' && !*++p) return 0;
     }
-
-    /* Try server-wide error page. */
-    (void) my_snprintf(filename, sizeof(filename), "%s/err%d.html", ERR_DIR,
-            status);
-    if (send_err_file(hc, status, title, extraheads, filename))
-        return;
-
-    /* Fall back on built-in error page. */
-    send_response(hc, status, title, extraheads, form, arg);
-
-#else /* ERR_DIR */
-
-    send_response( hc, status, title, extraheads, form, arg );
-
-#endif /* ERR_DIR */
+    return 1;
 }
 
-#ifdef ERR_DIR
+int httpd_set_error_pages_enabled(int enabled) {
+    custom_errors_enabled = !!enabled;
+    return 0;
+}
+int httpd_set_error_directory(const char* path) {
+    if (!safe_error_path(path)) return -1;
+    strcpy(custom_error_dir, path);
+    return 0;
+}
+int httpd_set_error_page(int status, const char* path) {
+    if (status < 400 || status >= 600 || !safe_error_path(path)) return -1;
+    strcpy(custom_error_paths[status], path);
+    return 0;
+}
+
+/* Walk from the server's working directory; never follow symlinks at
+ * any level. Do not open devices, pipes, or unbounded error documents. */
+static int open_error_document(const char* path) {
+    char copy[1024], *part, *next;
+    int dirfd, fd, flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+    struct stat st;
+    if (!path || strlen(path) >= sizeof(copy) || !safe_error_path(path))
+        return -1;
+    strcpy(copy, path);
+    dirfd = open(".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dirfd < 0) return -1;
+    part = copy;
+    while ((next = strchr(part, '/')) != NULL) {
+        *next = '\0';
+        fd = openat(dirfd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        close(dirfd);
+        if (fd < 0) return -1;
+        dirfd = fd;
+        part = next + 1;
+    }
+    fd = openat(dirfd, part, flags);
+    close(dirfd);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || st.st_size > 65536) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static int send_err_file(httpd_conn* hc, int status, char* title,
-        char* extraheads, char* filename) {
+        char* extraheads, const char* filename) {
+    int fd;
     FILE* fp;
     char buf[1000];
     size_t r;
-
-    fp = fopen(filename, "r");
-    if (fp == (FILE*) 0)
-        return 0;
+    fd = open_error_document(filename);
+    if (fd < 0) return 0;
+    fp = fdopen(fd, "r");
+    if (!fp) { close(fd); return 0; }
     send_mime(hc, status, title, "", extraheads, "text/html; charset=%s",
-            (off_t) - 1, (time_t) 0);
-    for (;;) {
-        r = fread(buf, 1, sizeof(buf) - 1, fp);
-        if (r == 0)
-            break;
+            (off_t) -1, (time_t) 0);
+    while ((r = fread(buf, 1, sizeof(buf) - 1, fp)) > 0) {
         buf[r] = '\0';
         add_response(hc, buf);
     }
-    (void) fclose(fp);
-
+    fclose(fp);
 #ifdef ERR_APPEND_SERVER_INFO
     send_response_tail(hc);
-#endif /* ERR_APPEND_SERVER_INFO */
-
+#endif
     return 1;
 }
-#endif /* ERR_DIR */
+
+void httpd_send_err(httpd_conn* hc, int status, char* title, char* extraheads,
+        char* form, char* arg) {
+    char filename[1024], relative[512];
+    const char* configured;
+    int n;
+    if (custom_errors_enabled && status >= 400 && status < 600) {
+        configured = custom_error_paths[status];
+        if (*configured) {
+            n = snprintf(relative, sizeof(relative), "%s", configured);
+        } else {
+            n = snprintf(relative, sizeof(relative), "%s/err%d.html",
+                    custom_error_dir, status);
+        }
+        if (n > 0 && (size_t)n < sizeof(relative)) {
+            if (hc->hs->vhost && hc->hostdir[0] != '\0') {
+                n = snprintf(filename, sizeof(filename), "%s/%s",
+                        hc->hostdir, relative);
+                if (n > 0 && (size_t)n < sizeof(filename) &&
+                    send_err_file(hc, status, title, extraheads, filename)) return;
+            }
+            if (send_err_file(hc, status, title, extraheads, relative)) return;
+        }
+    }
+    send_response(hc, status, title, extraheads, form, arg);
+}
 
 #ifdef AUTH_FILE
 
@@ -1320,6 +1377,62 @@ static int valid_vhost_name(const char* name) {
     }
 }
 
+/* Explicit mappings are immutable once the listener starts; prefork workers
+ * inherit them without sharing mutable state. */
+struct named_vhost {
+    char* name;
+    char* directory;
+    struct named_vhost* next;
+};
+static struct named_vhost* named_vhosts;
+static char* named_vhost_default;
+
+static int safe_vhost_directory(const char* dir)
+{
+    const unsigned char* p = (const unsigned char*)dir;
+    size_t len = strlen(dir);
+    if (len == 0 || len > 255 || dir[0] == '.' || dir[0] == '/' ||
+        dir[len - 1] == '/' || dir[len - 1] == '.')
+        return 0;
+    /* Keep mapped roots to one plain component. No traversal or symlinks
+     * are introduced by configuration path separators. */
+    for (; *p; ++p)
+        if (!(isalnum(*p) || *p == '-' || *p == '_'))
+            return 0;
+    return 1;
+}
+
+int httpd_add_named_vhost(const char* host, const char* directory)
+{
+    struct named_vhost *p, *entry;
+    if (!valid_vhost_name(host) || !safe_vhost_directory(directory))
+        return -1;
+    for (p = named_vhosts; p; p = p->next)
+        if (strcasecmp(p->name, host) == 0)
+            return -1;
+    entry = calloc(1, sizeof(*entry));
+    if (!entry) return -1;
+    entry->name = strdup(host);
+    entry->directory = strdup(directory);
+    if (!entry->name || !entry->directory) {
+        free(entry->name);
+        free(entry->directory);
+        free(entry);
+        return -1;
+    }
+    entry->next = named_vhosts;
+    named_vhosts = entry;
+    return 0;
+}
+
+int httpd_set_vhost_default(const char* directory)
+{
+    if (named_vhost_default || !safe_vhost_directory(directory))
+        return -1;
+    named_vhost_default = strdup(directory);
+    return named_vhost_default ? 0 : -1;
+}
+
 /* Virtual host mapping. */
 static int vhost_map(httpd_conn* hc) {
     httpd_sockaddr sa;
@@ -1351,10 +1464,29 @@ static int vhost_map(httpd_conn* hc) {
         if (isupper(*cp1))
             *cp1 = tolower(*cp1);
 
-    if (hc->tildemapped)
+    /* Tilde remapping bypasses the vhost root. Do not permit it when
+     * explicit host isolation has been configured. */
+    if (hc->tildemapped) {
+        if (named_vhosts || named_vhost_default)
+            return -1;
         return 1;
+    }
 
-    /* Figure out the host directory. */
+    /* Explicit maps do not fall back to hostname-derived paths.
+     * Unknown authorities must not gain access to a different site. */
+    if (named_vhosts || named_vhost_default) {
+        const char* mapped = named_vhost_default;
+        struct named_vhost* entry;
+        for (entry = named_vhosts; entry; entry = entry->next)
+            if (strcasecmp(entry->name, hc->hostname) == 0) {
+                mapped = entry->directory;
+                break;
+            }
+        if (!mapped) return -1;
+        httpd_realloc_str(&hc->hostdir, &hc->maxhostdir, strlen(mapped));
+        strcpy(hc->hostdir, mapped);
+    } else {
+    /* Legacy hostname-to-directory mapping. */
 #ifdef VHOST_DIRLEVELS
     httpd_realloc_str(
             &hc->hostdir, &hc->maxhostdir,
@@ -1386,6 +1518,8 @@ static int vhost_map(httpd_conn* hc) {
     httpd_realloc_str(&hc->hostdir, &hc->maxhostdir, strlen(hc->hostname));
     (void) strcpy(hc->hostdir, hc->hostname);
 #endif /* VHOST_DIRLEVELS */
+
+    }
 
     /* Prepend hostdir to the filename. */
     len = strlen(hc->expnfilename);
@@ -2292,12 +2426,18 @@ int httpd_parse_request(httpd_conn* hc) {
     }
 
     /* Virtual host mapping. */
-    if (hc->hs->vhost)
-        if (!vhost_map(hc)) {
-            httpd_send_err(hc, 500, err500title, "", err500form,
-                    hc->encodedurl);
+    if (hc->hs->vhost) {
+        int mapped = vhost_map(hc);
+        if (mapped <= 0) {
+            if (mapped < 0)
+                httpd_send_err(hc, 404, err404title, "", err404form,
+                        hc->encodedurl);
+            else
+                httpd_send_err(hc, 500, err500title, "", err500form,
+                        hc->encodedurl);
             return -1;
         }
+    }
 
     /* Expand all symbolic links in the filename.  This also gives us
      ** any trailing non-existing components, for pathinfo.

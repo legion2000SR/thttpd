@@ -1,21 +1,28 @@
-# Local build products (not part of the source distribution)
+# Generated build output
 .deps/
+**/.deps/
+autom4te.cache/
+*.o
 *.Po
 *.Plo
-*.o
 *.lo
 *.la
 .libs/
-autom4te.cache/
+**/.libs/
 Makefile
+**/Makefile
 config.log
 config.status
-config.h
 autoconf.h
-stamp-h1
 libtool
+stamp-h1
+*.log
+*.tmp
+*~
+*.swp
+*.swo
 
-# Built server and helper executables
+# Locally built executables
 /thttpd
 /thttpd-tls
 /cgi-src/phf
@@ -24,7 +31,10 @@ libtool
 /extras/htpasswd
 /extras/makeweb
 
-# Editor and Autotools backup files
-*~
-*.swp
-*.swo
+# Test/runtime artifacts
+__pycache__/
+*.pyc
+*.pid
+*.core
+core
+core.*

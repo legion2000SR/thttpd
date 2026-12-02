@@ -42,3 +42,5 @@ man_MANS = makeweb.1 htpasswd.1 syslogtocern.8
 sbin_PROGRAMS = makeweb htpasswd
 makeweb_SOURCES = makeweb.c
 htpasswd_SOURCES = htpasswd.c
+
+EXTRA_DIST = htpasswd.1 makeweb.1 syslogtocern.8 syslogtocern

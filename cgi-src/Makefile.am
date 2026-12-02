@@ -39,16 +39,11 @@ AM_CPPFLAGS = -I$(top_srcdir)
 
 man_MANS = redirect.8 ssi.8
 
-noinst_PROGRAMS = redirect ssi phf
+cgibindir = $(WEBDIR)/cgi-bin
+cgibin_PROGRAMS = redirect ssi phf
 redirect_SOURCES = redirect.c
 ssi_SOURCES = ssi.c $(top_srcdir)/match.c
 phf_SOURCES = phf.c
 
-install-exec-hook:
-	mkdir -p $(CGIBINDIR)
-	rm -f $(CGIBINDIR)/redirect
-	cp redirect $(CGIBINDIR)/redirect
-	rm -f $(CGIBINDIR)/ssi
-	cp ssi $(CGIBINDIR)/ssi
-	rm -f $(CGIBINDIR)/phf
-	cp phf $(CGIBINDIR)/phf
+
+EXTRA_DIST = redirect.8 ssi.8
