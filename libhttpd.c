@@ -1320,6 +1320,62 @@ static int valid_vhost_name(const char* name) {
     }
 }
 
+/* Explicit mappings are immutable once the listener starts; prefork workers
+ * inherit them without sharing mutable state. */
+struct named_vhost {
+    char* name;
+    char* directory;
+    struct named_vhost* next;
+};
+static struct named_vhost* named_vhosts;
+static char* named_vhost_default;
+
+static int safe_vhost_directory(const char* dir)
+{
+    const unsigned char* p = (const unsigned char*)dir;
+    size_t len = strlen(dir);
+    if (len == 0 || len > 255 || dir[0] == '.' || dir[0] == '/' ||
+        dir[len - 1] == '/' || dir[len - 1] == '.')
+        return 0;
+    /* Keep mapped roots to one plain component. No traversal or symlinks
+     * are introduced by configuration path separators. */
+    for (; *p; ++p)
+        if (!(isalnum(*p) || *p == '-' || *p == '_'))
+            return 0;
+    return 1;
+}
+
+int httpd_add_named_vhost(const char* host, const char* directory)
+{
+    struct named_vhost *p, *entry;
+    if (!valid_vhost_name(host) || !safe_vhost_directory(directory))
+        return -1;
+    for (p = named_vhosts; p; p = p->next)
+        if (strcasecmp(p->name, host) == 0)
+            return -1;
+    entry = calloc(1, sizeof(*entry));
+    if (!entry) return -1;
+    entry->name = strdup(host);
+    entry->directory = strdup(directory);
+    if (!entry->name || !entry->directory) {
+        free(entry->name);
+        free(entry->directory);
+        free(entry);
+        return -1;
+    }
+    entry->next = named_vhosts;
+    named_vhosts = entry;
+    return 0;
+}
+
+int httpd_set_vhost_default(const char* directory)
+{
+    if (named_vhost_default || !safe_vhost_directory(directory))
+        return -1;
+    named_vhost_default = strdup(directory);
+    return named_vhost_default ? 0 : -1;
+}
+
 /* Virtual host mapping. */
 static int vhost_map(httpd_conn* hc) {
     httpd_sockaddr sa;
@@ -1354,7 +1410,21 @@ static int vhost_map(httpd_conn* hc) {
     if (hc->tildemapped)
         return 1;
 
-    /* Figure out the host directory. */
+    /* Explicit maps do not fall back to hostname-derived paths.
+     * Unknown authorities must not gain access to a different site. */
+    if (named_vhosts || named_vhost_default) {
+        const char* mapped = named_vhost_default;
+        struct named_vhost* entry;
+        for (entry = named_vhosts; entry; entry = entry->next)
+            if (strcasecmp(entry->name, hc->hostname) == 0) {
+                mapped = entry->directory;
+                break;
+            }
+        if (!mapped) return -1;
+        httpd_realloc_str(&hc->hostdir, &hc->maxhostdir, strlen(mapped));
+        strcpy(hc->hostdir, mapped);
+    } else {
+    /* Legacy hostname-to-directory mapping. */
 #ifdef VHOST_DIRLEVELS
     httpd_realloc_str(
             &hc->hostdir, &hc->maxhostdir,
@@ -1386,6 +1456,8 @@ static int vhost_map(httpd_conn* hc) {
     httpd_realloc_str(&hc->hostdir, &hc->maxhostdir, strlen(hc->hostname));
     (void) strcpy(hc->hostdir, hc->hostname);
 #endif /* VHOST_DIRLEVELS */
+
+    }
 
     /* Prepend hostdir to the filename. */
     len = strlen(hc->expnfilename);
@@ -2292,12 +2364,18 @@ int httpd_parse_request(httpd_conn* hc) {
     }
 
     /* Virtual host mapping. */
-    if (hc->hs->vhost)
-        if (!vhost_map(hc)) {
-            httpd_send_err(hc, 500, err500title, "", err500form,
-                    hc->encodedurl);
+    if (hc->hs->vhost) {
+        int mapped = vhost_map(hc);
+        if (mapped <= 0) {
+            if (mapped < 0)
+                httpd_send_err(hc, 404, err404title, "", err404form,
+                        hc->encodedurl);
+            else
+                httpd_send_err(hc, 500, err500title, "", err500form,
+                        hc->encodedurl);
             return -1;
         }
+    }
 
     /* Expand all symbolic links in the filename.  This also gives us
      ** any trailing non-existing components, for pathinfo.
