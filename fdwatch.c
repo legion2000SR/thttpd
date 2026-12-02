@@ -264,6 +264,10 @@ fdwatch_add_fd( int fd, void* client_data, int rw )
 }
 
 
+#ifdef HAVE_EPOLL
+static int ep_fd;
+#endif
+
 /* Change interest in place on epoll; preserve the portable fallback. */
 void
 fdwatch_change_fd( int fd, void* client_data, int rw )
@@ -665,7 +669,7 @@ devpoll_reset_fd( int fd )
 
 #  ifdef HAVE_EPOLL
 
-static int ep_fd;
+
 static struct epoll_event *ep_events;
 static int ep_readyfds;
 static int* epoll_rs2idx;
