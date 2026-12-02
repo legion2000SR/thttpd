@@ -67,6 +67,18 @@ vhost_map=other.com:site_b
 
 Create `/var/www/site_a` and `/var/www/site_b` as document directories. Keep these directories non-writable by the web server account.
 
+## Custom error pages
+
+Runtime options are `error_pages=1` (or `0` to disable),
+`error_directory=errors`, and per-status overrides such as
+`error_page_404=errors/404.html`. All paths are relative to `dir`
+(default example `/var/www`), or the mapped virtual host's directory.
+For each error, the server checks the virtual host's matching page first,
+then the shared page, and finally its built-in response. The HTTP error
+status is preserved. Files are limited to 64 KiB, must be regular files,
+and are opened without following symlinks in any path component.
+Use `./thttpd --check-config` to reject unsafe paths.
+
 ## Workers and abuse protection
 
 With multiple workers, the supervisor retains the listening sockets and restarts failed workers, subject to a limit of ten restarts in 60 seconds. DDoS request and connection accounting is shared; bandwidth throttling and other worker statistics remain independent.
