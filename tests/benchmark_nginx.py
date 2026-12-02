@@ -113,8 +113,8 @@ def main():
                   command = [str(SERVER), "-C", str(config), "-D"]
               else:
                   prefix = root / "nginx"
-                  prefix.mkdir()
-                  (prefix / "logs").mkdir()
+                  prefix.mkdir(exist_ok=True)
+                  (prefix / "logs").mkdir(exist_ok=True)
                   config = prefix / "nginx.conf"
                   config.write_text(
                       "worker_processes 1;\npid nginx.pid;\n"
