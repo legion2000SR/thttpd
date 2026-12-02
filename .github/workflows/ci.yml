@@ -19,7 +19,7 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential clang python3
       - name: Configure
-        run: CC=${{ matrix.compiler }} ./configure
+        run: CC=${{ matrix.compiler }} bash ./configure
       - name: Build
         run: make -j2
       - name: HTTP regression
