@@ -33,7 +33,9 @@ jobs:
         run: python3 tests/test_log_rotation.py
       - name: Custom error page configuration security
         run: python3 tests/test_custom_error_pages.py
-      - name: Virtual host configuration regression\n        run: python3 tests/test_vhost_config.py\n      - name: Verify clean source distribution
+      - name: Virtual host configuration regression
+        run: python3 tests/test_vhost_config.py
+      - name: Verify clean source distribution
         run: make distcheck
 
   sanitizers:
