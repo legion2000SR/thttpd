@@ -28,7 +28,7 @@ jobs:
           git clone --depth 1 https://github.com/jacklicn/thttpd.git /tmp/upstream-thttpd
           cd /tmp/upstream-thttpd
           autoreconf -fiv
-          ./configure
+          CFLAGS='-O2 -D_DEFAULT_SOURCE' ./configure
           make -j2
       - name: Compare against jacklicn upstream
         run: |
