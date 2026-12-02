@@ -31,6 +31,8 @@ jobs:
         run: python3 tests/test_ipv6_loopback.py
       - name: Log rotation
         run: python3 tests/test_log_rotation.py
+      - name: Custom error page configuration security
+        run: python3 tests/test_custom_error_pages.py
       - name: Verify clean source distribution
         run: make distcheck
 
