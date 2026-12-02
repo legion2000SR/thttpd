@@ -1407,8 +1407,13 @@ static int vhost_map(httpd_conn* hc) {
         if (isupper(*cp1))
             *cp1 = tolower(*cp1);
 
-    if (hc->tildemapped)
+    /* Tilde remapping bypasses the vhost root. Do not permit it when
+     * explicit host isolation has been configured. */
+    if (hc->tildemapped) {
+        if (named_vhosts || named_vhost_default)
+            return -1;
         return 1;
+    }
 
     /* Explicit maps do not fall back to hostname-derived paths.
      * Unknown authorities must not gain access to a different site. */
