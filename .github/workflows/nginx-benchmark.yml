@@ -23,6 +23,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin nginx python3
       - name: Build thttpd
         run: autoreconf -fiv && bash ./configure && make -j2
+      - name: Build jacklicn upstream thttpd
+        run: |
+          git clone --depth 1 https://github.com/jacklicn/thttpd.git /tmp/upstream-thttpd
+          cd /tmp/upstream-thttpd
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Compare against jacklicn upstream
+        run: |
+          set -o pipefail
+          python3 tests/benchmark_nginx.py --upstream-binary /tmp/upstream-thttpd/thttpd --requests 600 --rounds 3 --payload-size 4096 --concurrency 1 10 30 100 | tee upstream-4k.json
+          python3 tests/benchmark_nginx.py --upstream-binary /tmp/upstream-thttpd/thttpd --requests 200 --rounds 3 --payload-size 65536 --concurrency 1 10 30 100 | tee upstream-64k.json
+          python3 tests/benchmark_nginx.py --upstream-binary /tmp/upstream-thttpd/thttpd --requests 80 --rounds 3 --payload-size 1048576 --concurrency 1 10 30 | tee upstream-1m.json
       - name: Compare static HTTP performance
         run: |
           set -o pipefail
@@ -36,3 +49,6 @@ jobs:
             benchmark-4k.json
             benchmark-64k.json
             benchmark-1m.json
+            upstream-4k.json
+            upstream-64k.json
+            upstream-1m.json
