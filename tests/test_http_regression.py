@@ -114,5 +114,73 @@ class HTTPRegression(unittest.TestCase):
         r = self.request(b'GET http://example.org/index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         self.assertIn(b'400', r.split(b'\r\n', 1)[0])
 
+class LegacyVhostRegression(HTTPRegression):
+    """Security regression coverage for the existing directory-based vhost mode."""
+    @classmethod
+    def setUpClass(cls):
+        cls.protocol = 'ipv4'
+        super().setUpClass()
+        for host, body in [('example.com', 'EXAMPLE_ONLY'), ('other.test', 'OTHER_ONLY')]:
+            directory = cls.root / host
+            directory.mkdir(mode=0o755)
+            (directory / 'index.html').write_text(body + '\\n')
+            (directory / 'index.html').chmod(0o644)
+        # The base class has already started the daemon; restart it with
+        # legacy virtual-host mapping enabled.
+        cls.proc.terminate()
+        cls.proc.wait(timeout=3)
+        cls.proc.stderr.close()
+        with cls.conf.open('a') as config:
+            config.write('vhost\\n')
+        def drop_privileges():
+            if os.geteuid() == 0:
+                acct = pwd.getpwnam('nobody')
+                os.setgroups([])
+                os.setgid(acct.pw_gid)
+                os.setuid(acct.pw_uid)
+        cls.proc = subprocess.Popen(
+            [str(SERVER), '-C', str(cls.conf), '-D'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            preexec_fn=drop_privileges)
+        for _ in range(60):
+            if cls.proc.poll() is not None:
+                raise RuntimeError('vhost daemon exited: ' + cls.proc.stderr.read().decode(errors='replace'))
+            try:
+                with socket.create_connection(('127.0.0.1', cls.port), timeout=.1):
+                    break
+            except OSError:
+                time.sleep(.05)
+        else:
+            raise RuntimeError('vhost daemon did not start')
+
+    def test_vhosts_do_not_cross_serve_content(self):
+        for host, expected, forbidden in [
+            ('example.com', b'EXAMPLE_ONLY', b'OTHER_ONLY'),
+            ('other.test', b'OTHER_ONLY', b'EXAMPLE_ONLY')]:
+            response = self.request(
+                b'GET /index.html HTTP/1.1\\r\\nHost: ' +
+                host.encode('ascii') + b'\\r\\n\\r\\n')
+            self.assertIn(b'200', response.split(b'\\r\\n', 1)[0])
+            self.assertIn(expected, response)
+            self.assertNotIn(forbidden, response)
+
+    def test_invalid_authorities_cannot_select_vhost(self):
+        for host in [b'../example.com', b'example.com/..',
+                     b'example.com%2f..', b'example.com:99999',
+                     b'-example.com', b'example..com']:
+            with self.subTest(host=host):
+                response = self.request(
+                    b'GET /index.html HTTP/1.1\\r\\nHost: ' +
+                    host + b'\\r\\n\\r\\n')
+                self.assertNotIn(b'EXAMPLE_ONLY', response)
+                self.assertNotIn(b'OTHER_ONLY', response)
+
+    def test_unknown_vhost_does_not_fall_back_to_root(self):
+        response = self.request(
+            b'GET /index.html HTTP/1.1\\r\\nHost: unknown.test\\r\\n\\r\\n')
+        self.assertNotIn(b'REGRESSION_OK', response)
+        self.assertNotIn(b'EXAMPLE_ONLY', response)
+        self.assertNotIn(b'OTHER_ONLY', response)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
