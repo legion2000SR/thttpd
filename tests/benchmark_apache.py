@@ -122,7 +122,6 @@ def main():
                     'LogLevel warn\n'
                     'LoadModule mpm_event_module /usr/lib/apache2/modules/mod_mpm_event.so\n'
                     'LoadModule authz_core_module /usr/lib/apache2/modules/mod_authz_core.so\n'
-                    'LoadModule unixd_module /usr/lib/apache2/modules/mod_unixd.so\n'
                     'StartServers 1\n'
                     'ThreadsPerChild 25\n'
                     'MaxRequestWorkers 150\n'
