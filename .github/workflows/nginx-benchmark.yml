@@ -4,6 +4,9 @@ on:
   push:
     paths:
       - 'tests/benchmark_nginx.py'
+      - 'thttpd.c'
+      - 'fdwatch.c'
+      - 'fdwatch.h'
       - '.github/workflows/nginx-benchmark.yml'
   workflow_dispatch:
 
