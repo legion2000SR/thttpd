@@ -63,6 +63,9 @@ int fdwatch_get_nfiles( void );
 /* Add a descriptor to the watch list.  rw is either FDW_READ or FDW_WRITE.  */
 void fdwatch_add_fd( int fd, void* client_data, int rw );
 
+/* Switch read/write readiness without unregistering on epoll. */
+void fdwatch_change_fd( int fd, void* client_data, int rw );
+
 /* Delete a descriptor from the watch list. */
 void fdwatch_del_fd( int fd );
 
