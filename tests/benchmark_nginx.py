@@ -86,6 +86,8 @@ def run_process(command, port, cwd=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--requests", type=int, default=1000)
+    parser.add_argument("--upstream-binary", type=pathlib.Path, default=None,
+                        help="Compare against an upstream thttpd binary instead of nginx")
     parser.add_argument("--payload-size", type=int, default=4096)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 10, 30, 100, 500])
@@ -94,7 +96,7 @@ def main():
         parser.error("payload-size must be between 1 byte and 16 MiB")
     if args.requests < 1 or args.rounds < 1 or any(n < 1 for n in args.concurrency):
         parser.error("requests and concurrency must be positive")
-    if not SERVER.is_file() or not shutil.which("nginx"):
+    if not SERVER.is_file() or (args.upstream_binary is None and not shutil.which("nginx")):
         parser.error("Build ./thttpd and install nginx first")
     with tempfile.TemporaryDirectory(prefix="thttpd-bench-") as temp:
         root = pathlib.Path(temp)
@@ -103,8 +105,11 @@ def main():
         www.mkdir(mode=0o755)
         (www / "payload.bin").write_bytes(b"x" * args.payload_size)
         results = {}
+        if args.upstream_binary is not None and not args.upstream_binary.is_file():
+            parser.error("upstream binary not found")
+        competitor = "upstream" if args.upstream_binary is not None else "nginx"
         for round_index in range(args.rounds):
-          for name in (("thttpd", "nginx") if round_index % 2 == 0 else ("nginx", "thttpd")):
+          for name in (("thttpd", competitor) if round_index % 2 == 0 else (competitor, "thttpd")):
               port = free_port()
               if name == "thttpd":
                   config = root / "thttpd.conf"
@@ -114,6 +119,10 @@ def main():
                       "ddos_enabled=0\nvhost=0\n"
                   )
                   command = [str(SERVER), "-C", str(config), "-D"]
+              elif name == "upstream":
+                  command = [str(args.upstream_binary.resolve()), "-p", str(port),
+                             "-d", str(www), "-h", "127.0.0.1", "-u", "nobody",
+                             "-nor", "-nos", "-D"]
               else:
                   prefix = root / "nginx"
                   prefix.mkdir(exist_ok=True)
@@ -147,7 +156,8 @@ def main():
                 for i, n in enumerate(args.concurrency)
             }
         print(json.dumps({"payload_size": args.payload_size, "results": results}, indent=2))
-        print("Note: nginx master RSS excludes workers; compare total process RSS separately.")
+        if competitor == "nginx":
+            print("Note: nginx master RSS excludes workers; compare total process RSS separately.")
         print("Alternating rounds reduce ordering bias; shared-runner results remain indicative.")
 
 
