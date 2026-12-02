@@ -1,0 +1,28 @@
+name: Comparative Apache benchmark
+
+on:
+  push:
+    paths:
+      - 'tests/benchmark_apache.py'
+      - '.github/workflows/apache-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin apache2 python3
+      - name: Build thttpd
+        run: autoreconf -fiv && bash ./configure && make -j2
+      - name: Compare static HTTP performance
+        run: set -o pipefail; python3 tests/benchmark_apache.py --requests 300 --concurrency 1 10 30 | tee benchmark-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apache-comparison
+          path: benchmark-results.json
