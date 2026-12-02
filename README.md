@@ -22,7 +22,7 @@ Example configuration for a root-launched daemon:
 ```ini
 port=8080
 protocol=both
-dir=/srv/www
+dir=/var/www
 user=nobody
 chroot=1
 workers=4
@@ -44,7 +44,8 @@ For an already unprivileged daemon, use `chroot=0`. Prefer a dedicated service a
 | `max_age` | Cache lifetime in seconds |
 | `cgipat`, `cgilimit` | CGI path pattern and concurrency limit |
 | `throttles` | URL bandwidth throttle file |
-| `vhost`, `globalpasswd` | Bare switches for hostname directories and global password file |
+| `vhost`, `globalpasswd` | Bare switches for legacy hostname directories and global password file |
+| `vhost_map`, `vhost_default` | Explicit hostname-to-directory mapping and optional fallback |
 
 See the supplied `thttpd.conf` for all runtime security, PHP and TLS settings; see `thttpd.8` for legacy options. Keep symlink checks enabled unless confinement provides equivalent protection.
 
@@ -52,7 +53,19 @@ See the supplied `thttpd.conf` for all runtime security, PHP and TLS settings; s
 
 Static files support conditional requests using modification dates and ETags. ETags use inode, size and modification time, not a content hash. `If-None-Match` takes precedence over date validation. Native responses include `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`; encoded responses include `Vary: Accept-Encoding`.
 
-Enable the bare `vhost` switch to map validated hostnames to directories under `dir`, for example `/srv/www/example.com`. HTTP/1.1 requires a single Host header; invalid ports and conflicting absolute-form hostnames are rejected. Explicit named vhost blocks, wildcard aliases and per-site PHP pools are not supported.
+Enable the bare `vhost` switch to map validated hostnames to directories under `dir`, for example `/var/www/example.com`. HTTP/1.1 requires a single Host header; invalid ports and conflicting absolute-form hostnames are rejected. Explicit named virtual hosts are supported using repeated `vhost_map=hostname:directory` settings, where each directory is a single safe component beneath `dir`. Unknown hostnames return HTTP 404 by default; use `vhost_default=directory` for an explicit fallback. Matching is case-insensitive and duplicate hostnames are rejected. Wildcard aliases and per-site PHP pools are not supported.
+
+Example named-host configuration:
+
+```ini
+dir=/var/www
+vhost_map=example.com:site_a
+vhost_map=www.example.com:site_a
+vhost_map=other.com:site_b
+# vhost_default=default_site
+```
+
+Create `/var/www/site_a` and `/var/www/site_b` as document directories. Keep these directories non-writable by the web server account.
 
 ## Workers and abuse protection
 
@@ -905,7 +918,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
 In one terminal, start the **HTTP backend** on loopback only:
 
 ```sh
-./thttpd -D -h 127.0.0.1 -p 8080 -d /srv/www -u nobody
+./thttpd -D -h 127.0.0.1 -p 8080 -d /var/www -u nobody
 ```
 
 In another, start the HTTPS frontend:
