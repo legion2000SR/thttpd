@@ -269,14 +269,14 @@ static int ep_fd;
 #endif
 
 /* Change interest in place on epoll; preserve the portable fallback. */
-void
+int
 fdwatch_change_fd( int fd, void* client_data, int rw )
 {
     if ( fd < 0 || fd >= nfiles || fd_rw[fd] == -1 ||
          ( rw != FDW_READ && rw != FDW_WRITE ) )
     {
         syslog( LOG_ERR, "invalid fd or mode in fdwatch_change_fd (%d)", fd );
-        return;
+        return -1;
     }
 #ifdef HAVE_EPOLL
     {
@@ -287,7 +287,7 @@ fdwatch_change_fd( int fd, void* client_data, int rw )
         if ( epoll_ctl( ep_fd, EPOLL_CTL_MOD, fd, &ev ) < 0 )
         {
             syslog( LOG_ERR, "epoll MOD failed for fd %d", fd );
-            return;
+            return -1;
         }
         fd_rw[fd] = rw;
         fd_data[fd] = client_data;
@@ -296,6 +296,7 @@ fdwatch_change_fd( int fd, void* client_data, int rw )
     fdwatch_del_fd( fd );
     fdwatch_add_fd( fd, client_data, rw );
 #endif
+    return 0;
 }
 
 
