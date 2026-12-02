@@ -114,16 +114,16 @@ class HTTPRegression(unittest.TestCase):
         r = self.request(b'GET http://example.org/index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         self.assertIn(b'400', r.split(b'\r\n', 1)[0])
 
-class LegacyVhostRegression(HTTPRegression):
+class LegacyVhostRegression(unittest.TestCase):
     """Security regression coverage for the existing directory-based vhost mode."""
     @classmethod
     def setUpClass(cls):
         cls.protocol = 'ipv4'
-        super().setUpClass()
+        HTTPRegression.setUpClass.__func__(cls)
         for host, body in [('example.com', 'EXAMPLE_ONLY'), ('other.test', 'OTHER_ONLY')]:
             directory = cls.root / host
             directory.mkdir(mode=0o755)
-            (directory / 'index.html').write_text(body + '\\n')
+            (directory / 'index.html').write_text(body + '\n')
             (directory / 'index.html').chmod(0o644)
         # The base class has already started the daemon; restart it with
         # legacy virtual-host mapping enabled.
@@ -131,7 +131,7 @@ class LegacyVhostRegression(HTTPRegression):
         cls.proc.wait(timeout=3)
         cls.proc.stderr.close()
         with cls.conf.open('a') as config:
-            config.write('vhost\\n')
+            config.write('vhost\n')
         def drop_privileges():
             if os.geteuid() == 0:
                 acct = pwd.getpwnam('nobody')
@@ -153,14 +153,20 @@ class LegacyVhostRegression(HTTPRegression):
         else:
             raise RuntimeError('vhost daemon did not start')
 
+    request = HTTPRegression.request
+
+    @classmethod
+    def tearDownClass(cls):
+        HTTPRegression.tearDownClass.__func__(cls)
+
     def test_vhosts_do_not_cross_serve_content(self):
         for host, expected, forbidden in [
             ('example.com', b'EXAMPLE_ONLY', b'OTHER_ONLY'),
             ('other.test', b'OTHER_ONLY', b'EXAMPLE_ONLY')]:
             response = self.request(
-                b'GET /index.html HTTP/1.1\\r\\nHost: ' +
-                host.encode('ascii') + b'\\r\\n\\r\\n')
-            self.assertIn(b'200', response.split(b'\\r\\n', 1)[0])
+                b'GET /index.html HTTP/1.1\r\nHost: ' +
+                host.encode('ascii') + b'\r\n\r\n')
+            self.assertIn(b'200', response.split(b'\r\n', 1)[0])
             self.assertIn(expected, response)
             self.assertNotIn(forbidden, response)
 
@@ -170,14 +176,14 @@ class LegacyVhostRegression(HTTPRegression):
                      b'-example.com', b'example..com']:
             with self.subTest(host=host):
                 response = self.request(
-                    b'GET /index.html HTTP/1.1\\r\\nHost: ' +
-                    host + b'\\r\\n\\r\\n')
+                    b'GET /index.html HTTP/1.1\r\nHost: ' +
+                    host + b'\r\n\r\n')
                 self.assertNotIn(b'EXAMPLE_ONLY', response)
                 self.assertNotIn(b'OTHER_ONLY', response)
 
     def test_unknown_vhost_does_not_fall_back_to_root(self):
         response = self.request(
-            b'GET /index.html HTTP/1.1\\r\\nHost: unknown.test\\r\\n\\r\\n')
+            b'GET /index.html HTTP/1.1\r\nHost: unknown.test\r\n\r\n')
         self.assertNotIn(b'REGRESSION_OK', response)
         self.assertNotIn(b'EXAMPLE_ONLY', response)
         self.assertNotIn(b'OTHER_ONLY', response)
