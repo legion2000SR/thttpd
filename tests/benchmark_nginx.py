@@ -85,10 +85,11 @@ def run_process(command, port, cwd=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--requests", type=int, default=300)
-    parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 10, 30])
+    parser.add_argument("--requests", type=int, default=1000)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 10, 30, 100, 500])
     args = parser.parse_args()
-    if args.requests < 1 or any(n < 1 for n in args.concurrency):
+    if args.requests < 1 or args.rounds < 1 or any(n < 1 for n in args.concurrency):
         parser.error("requests and concurrency must be positive")
     if not SERVER.is_file() or not shutil.which("nginx"):
         parser.error("Build ./thttpd and install nginx first")
@@ -99,45 +100,52 @@ def main():
         www.mkdir(mode=0o755)
         (www / "payload.bin").write_bytes(b"x" * 4096)
         results = {}
-        for name in ("thttpd", "nginx"):
-            port = free_port()
-            if name == "thttpd":
-                config = root / "thttpd.conf"
-                config.write_text(
-                    f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
-                    "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
-                    "ddos_enabled=0\nvhost=0\n"
-                )
-                command = [str(SERVER), "-C", str(config), "-D"]
-            else:
-                prefix = root / "nginx"
-                prefix.mkdir()
-                (prefix / "logs").mkdir()
-                config = prefix / "nginx.conf"
-                config.write_text(
-                    "worker_processes 1;\npid nginx.pid;\n"
-                    "events { worker_connections 1024; }\n"
-                    "http { access_log off; sendfile on; keepalive_timeout 0; "
-                    f"server {{ listen 127.0.0.1:{port}; root {www}; }} }}\n"
-                )
-                command = ["nginx", "-p", str(prefix) + "/", "-c", str(config), "-g", "daemon off;"]
-            proc = run_process(command, port)
-            try:
-                results[name] = {
-                    "rss_kb_main_process": rss_kb(proc.pid),
-                    "runs": [benchmark(port, args.requests, n) for n in args.concurrency],
-                }
-            finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=4)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                proc.stderr.close()
+        for round_index in range(args.rounds):
+          for name in (("thttpd", "nginx") if round_index % 2 == 0 else ("nginx", "thttpd")):
+              port = free_port()
+              if name == "thttpd":
+                  config = root / "thttpd.conf"
+                  config.write_text(
+                      f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
+                      "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
+                      "ddos_enabled=0\nvhost=0\n"
+                  )
+                  command = [str(SERVER), "-C", str(config), "-D"]
+              else:
+                  prefix = root / "nginx"
+                  prefix.mkdir()
+                  (prefix / "logs").mkdir()
+                  config = prefix / "nginx.conf"
+                  config.write_text(
+                      "worker_processes 1;\npid nginx.pid;\n"
+                      "events { worker_connections 1024; }\n"
+                      "http { access_log off; sendfile on; keepalive_timeout 0; "
+                      f"server {{ listen 127.0.0.1:{port}; root {www}; }} }}\n"
+                  )
+                  command = ["nginx", "-p", str(prefix) + "/", "-c", str(config), "-g", "daemon off;"]
+              proc = run_process(command, port)
+              try:
+                  results.setdefault(name, {"rounds": []})["rounds"].append({
+                      "rss_kb_main_process": rss_kb(proc.pid),
+                      "runs": [benchmark(port, args.requests, n) for n in args.concurrency],
+                  })
+              finally:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=4)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait()
+                  proc.stderr.close()
+        for name, entry in results.items():
+            entry["median_requests_per_second"] = {
+                str(n): round(statistics.median(round_data["runs"][i]["requests_per_second"]
+                    for round_data in entry["rounds"]), 1)
+                for i, n in enumerate(args.concurrency)
+            }
         print(json.dumps(results, indent=2))
         print("Note: nginx master RSS excludes workers; compare total process RSS separately.")
-        print("Sequential runs on shared runners are indicative only.")
+        print("Alternating rounds reduce ordering bias; shared-runner results remain indicative.")
 
 
 if __name__ == "__main__":
