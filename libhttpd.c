@@ -696,6 +696,35 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
 static int str_alloc_count = 0;
 static size_t str_alloc_size = 0;
 
+/* Unlike httpd_realloc_str(), leave the original buffer and capacity
+ * untouched on failure so the caller can reject just this connection. */
+int httpd_try_realloc_str(char** strP, size_t* maxsizeP, size_t size) {
+    size_t capacity;
+    char* resized;
+
+    if (size <= *maxsizeP && *strP != (char*) 0)
+        return 0;
+    if (size == (size_t)-1) {
+        errno = ENOMEM;
+        return -1;
+    }
+    capacity = size + 1;
+    if (capacity < 200)
+        capacity = 200;
+    resized = (char*) realloc(*strP, capacity);
+    if (resized == (char*) 0)
+        return -1;
+    if (*maxsizeP == 0)
+        ++str_alloc_count;
+    str_alloc_size += capacity - 1;
+    str_alloc_size -= *maxsizeP;
+    *strP = resized;
+    *maxsizeP = capacity - 1;
+    return 0;
+}
+
+
+
 void httpd_realloc_str(char** strP, size_t* maxsizeP, size_t size) {
     if (*maxsizeP == 0) {
         *maxsizeP = MAX( 200, size + 100 );
@@ -1736,31 +1765,48 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     socklen_t sz;
 
     if (!hc->initialized) {
-        hc->read_size = 0;
-        httpd_realloc_str(&hc->read_buf, &hc->read_size, 500);
-        hc->maxdecodedurl = hc->maxorigfilename = hc->maxexpnfilename =
+        /* A partially allocated connection can be retried after ENOMEM.
+         * Initialise its pointers once, and never discard live allocations. */
+        if (!hc->read_buf) {
+            hc->read_size = 0;
+            hc->maxdecodedurl = hc->maxorigfilename = hc->maxexpnfilename =
                 hc->maxencodings = hc->maxpathinfo = hc->maxquery =
-                        hc->maxaccept = hc->maxaccepte = hc->maxreqhost =
-                                hc->maxhostdir = hc->maxremoteuser =
-                                        hc->maxresponse = 0;
+                hc->maxaccept = hc->maxaccepte = hc->maxreqhost =
+                hc->maxhostdir = hc->maxremoteuser = hc->maxresponse = 0;
 #ifdef TILDE_MAP_2
-        hc->maxaltdir = 0;
-#endif /* TILDE_MAP_2 */
-        httpd_realloc_str(&hc->decodedurl, &hc->maxdecodedurl, 1);
-        httpd_realloc_str(&hc->origfilename, &hc->maxorigfilename, 1);
-        httpd_realloc_str(&hc->expnfilename, &hc->maxexpnfilename, 0);
-        httpd_realloc_str(&hc->encodings, &hc->maxencodings, 0);
-        httpd_realloc_str(&hc->pathinfo, &hc->maxpathinfo, 0);
-        httpd_realloc_str(&hc->query, &hc->maxquery, 0);
-        httpd_realloc_str(&hc->accept, &hc->maxaccept, 0);
-        httpd_realloc_str(&hc->accepte, &hc->maxaccepte, 0);
-        httpd_realloc_str(&hc->reqhost, &hc->maxreqhost, 0);
-        httpd_realloc_str(&hc->hostdir, &hc->maxhostdir, 0);
-        httpd_realloc_str(&hc->remoteuser, &hc->maxremoteuser, 0);
-        httpd_realloc_str(&hc->response, &hc->maxresponse, 0);
+            hc->maxaltdir = 0;
+#endif
+        }
+        if (!hc->read_buf && httpd_try_realloc_str(&hc->read_buf, &hc->read_size, 4096) < 0)
+            return GC_FAIL;
+        if (!hc->decodedurl && httpd_try_realloc_str(&hc->decodedurl, &hc->maxdecodedurl, 1) < 0)
+            return GC_FAIL;
+        if (!hc->origfilename && httpd_try_realloc_str(&hc->origfilename, &hc->maxorigfilename, 1) < 0)
+            return GC_FAIL;
+        if (!hc->expnfilename && httpd_try_realloc_str(&hc->expnfilename, &hc->maxexpnfilename, 0) < 0)
+            return GC_FAIL;
+        if (!hc->encodings && httpd_try_realloc_str(&hc->encodings, &hc->maxencodings, 0) < 0)
+            return GC_FAIL;
+        if (!hc->pathinfo && httpd_try_realloc_str(&hc->pathinfo, &hc->maxpathinfo, 0) < 0)
+            return GC_FAIL;
+        if (!hc->query && httpd_try_realloc_str(&hc->query, &hc->maxquery, 0) < 0)
+            return GC_FAIL;
+        if (!hc->accept && httpd_try_realloc_str(&hc->accept, &hc->maxaccept, 0) < 0)
+            return GC_FAIL;
+        if (!hc->accepte && httpd_try_realloc_str(&hc->accepte, &hc->maxaccepte, 0) < 0)
+            return GC_FAIL;
+        if (!hc->reqhost && httpd_try_realloc_str(&hc->reqhost, &hc->maxreqhost, 0) < 0)
+            return GC_FAIL;
+        if (!hc->hostdir && httpd_try_realloc_str(&hc->hostdir, &hc->maxhostdir, 0) < 0)
+            return GC_FAIL;
+        if (!hc->remoteuser && httpd_try_realloc_str(&hc->remoteuser, &hc->maxremoteuser, 0) < 0)
+            return GC_FAIL;
+        if (!hc->response && httpd_try_realloc_str(&hc->response, &hc->maxresponse, 0) < 0)
+            return GC_FAIL;
 #ifdef TILDE_MAP_2
-        httpd_realloc_str( &hc->altdir, &hc->maxaltdir, 0 );
-#endif /* TILDE_MAP_2 */
+        if (!hc->altdir && httpd_try_realloc_str(&hc->altdir, &hc->maxaltdir, 0) < 0)
+            return GC_FAIL;
+#endif
         hc->initialized = 1;
     }
 
@@ -1837,6 +1883,7 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     hc->keep_alive = 0;
     hc->should_linger = 0;
     hc->file_address = (char*) 0;
+    hc->sendfile_fd = -1;
     return GC_OK;
 }
 
@@ -2095,10 +2142,21 @@ int httpd_parse_request(httpd_conn* hc) {
     hc->encodedurl = url;
     httpd_realloc_str(&hc->decodedurl, &hc->maxdecodedurl,
             strlen(hc->encodedurl));
-    /* Reject percent-encoded NULs in any URL component. */
+    /* Validate URL escapes before decoding.  Embedded control bytes and
+     * backslashes can produce different paths in downstream components. */
     for (cp = hc->encodedurl; *cp != '\0'; ++cp) {
-        if (cp[0] == '%' && cp[1] != '\0' && cp[2] != '\0'
-                && cp[1] == '0' && cp[2] == '0') {
+        unsigned char ch = (unsigned char) *cp;
+        if (ch == '%') {
+            if (cp[1] == '\0' || cp[2] == '\0' ||
+                !isxdigit((unsigned char) cp[1]) ||
+                !isxdigit((unsigned char) cp[2])) {
+                httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
+                return -1;
+            }
+            ch = (unsigned char) (hexit(cp[1]) * 16 + hexit(cp[2]));
+            cp += 2;
+        }
+        if (ch < 0x20 || ch == 0x7f || ch == '\\') {
             httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
             return -1;
         }
@@ -2556,6 +2614,10 @@ static void de_dotdot(char* file) {
 
 void httpd_close_conn(httpd_conn* hc, struct timeval* nowP) {
     make_log_entry(hc, nowP);
+    if (hc->sendfile_fd >= 0) {
+        (void) close(hc->sendfile_fd);
+        hc->sendfile_fd = -1;
+    }
 
     if (hc->file_address != (char*) 0) {
         mmc_unmap(hc->file_address, &(hc->sb), nowP);

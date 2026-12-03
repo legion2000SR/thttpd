@@ -38,6 +38,9 @@
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#ifdef __linux__
+#include <sys/sendfile.h>
+#endif
 #include <netinet/tcp.h>
 
 #include <errno.h>
@@ -2116,10 +2119,12 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         c = &connects[first_free_connect];
         /* Make the httpd_conn if necessary. */
         if (c->hc == (httpd_conn*) 0) {
-            c->hc = NEW( httpd_conn, 1 );
+            c->hc = (httpd_conn*) calloc(1, sizeof(*c->hc));
             if (c->hc == (httpd_conn*) 0) {
-                syslog(LOG_CRIT, "out of memory allocating an httpd_conn");
-                exit(1);
+                /* Keep the free-list entry available and retry later. */
+                syslog(LOG_WARNING, "out of memory allocating an httpd_conn");
+                tmr_run(tvP);
+                return 0;
             }
             c->hc->initialized = 0;
             ++httpd_conn_count;
@@ -2174,26 +2179,38 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     ClientData client_data;
     httpd_conn* hc = c->hc;
 
-    /* Is there room in our buffer to read more bytes? */
-    if (hc->read_idx >= hc->read_size) {
-        if (hc->read_size > (
+    /* Bound incomplete request headers even when DDoS filtering is disabled.
+     * Do not allocate or read beyond the configured header ceiling. */
+    const size_t header_limit =
 #if DDOS_ENABLED
-            DDOS_MAX_HEADER_BYTES
+        DDOS_MAX_HEADER_BYTES;
 #else
-            5000
+        5000;
 #endif
-            )) {
-            httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form,
-                    "");
-            finish_connection(c, tvP);
+    size_t available;
+
+    if (hc->read_idx >= header_limit) {
+        httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
+        finish_connection(c, tvP);
+        return;
+    }
+    if (hc->read_idx >= hc->read_size) {
+        size_t target = hc->read_size + 1000;
+        if (target > header_limit)
+            target = header_limit;
+        if (httpd_try_realloc_str(&hc->read_buf, &hc->read_size, target) < 0) {
+            syslog(LOG_WARNING, "out of memory growing request buffer");
+            clear_connection(c, tvP);
             return;
         }
-        httpd_realloc_str(&hc->read_buf, &hc->read_size, hc->read_size + 1000);
     }
 
-    /* Read some more bytes. */
-    sz = read(hc->conn_fd, &(hc->read_buf[hc->read_idx]),
-            hc->read_size - hc->read_idx);
+    available = hc->read_size - hc->read_idx;
+    if (available > header_limit - hc->read_idx)
+        available = header_limit - hc->read_idx;
+
+    /* Read only as many bytes as the header limit permits. */
+    sz = read(hc->conn_fd, &(hc->read_buf[hc->read_idx]), available);
     if (sz == 0) {
         httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
         finish_connection(c, tvP);
@@ -2312,23 +2329,70 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     else
         max_bytes = c->max_limit / 4; /* send at most 1/4 seconds worth */
 
-    /* Do we need to write the headers first? */
+    /*
+     * Linux can transfer large regular files from page cache to the socket
+     * without copying them through userspace.  Keep the mmap path for
+     * headers, smaller files and unsupported sendfile destinations.
+     * Open only once per connection and verify the file still matches the
+     * inode and size that were authorised and mapped for this request.
+     */
+#ifdef __linux__
+    if (hc->responselen == 0 && hc->sendfile_fd == -1 &&
+        hc->sb.st_size >= 65536 && c->next_byte_index < c->end_byte_index) {
+        int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                st.st_dev == hc->sb.st_dev && st.st_ino == hc->sb.st_ino &&
+                st.st_size == hc->sb.st_size && st.st_mtime == hc->sb.st_mtime &&
+                st.st_ctime == hc->sb.st_ctime)
+                hc->sendfile_fd = fd;
+            else {
+                (void) close(fd);
+                hc->sendfile_fd = -2;
+            }
+        } else
+            hc->sendfile_fd = -2;
+    }
+    if (hc->responselen == 0 && hc->sendfile_fd >= 0) {
+        off_t offset = c->next_byte_index;
+        size_t count = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
+        /* Bound each syscall so a busy connection cannot monopolise a worker. */
+        count = MIN(count, (size_t)1048576);
+        sz = (int) sendfile(hc->conn_fd, hc->sendfile_fd, &offset, count);
+        if (sz == 0 && count != 0) {
+            /* Truncation after open: never loop indefinitely on EOF. */
+            clear_connection(c, tvP);
+            return;
+        }
+        if (sz < 0 && (errno == EINVAL || errno == ENOSYS ||
+                       errno == EOPNOTSUPP)) {
+            (void) close(hc->sendfile_fd);
+            hc->sendfile_fd = -2;
+            /* Fall back to the already authorised mmap. */
+            sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
+                       MIN(c->end_byte_index - c->next_byte_index, max_bytes));
+        }
+    } else
+#endif
     if (hc->responselen == 0) {
-        /* No, just write the file. */
         sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
-                MIN( c->end_byte_index - c->next_byte_index, max_bytes ));
+                   MIN(c->end_byte_index - c->next_byte_index, max_bytes));
     } else {
-        /* Yes.  We'll combine headers and file into a single writev(),
-         ** hoping that this generates a single packet.
-         */
+#ifdef __linux__
+        /* Keep the body untouched so the next writable event can sendfile it. */
+        if (hc->sb.st_size >= 65536 && c->end_byte_index > c->next_byte_index) {
+            sz = write(hc->conn_fd, hc->response, hc->responselen);
+        } else
+#endif
+        {
         struct iovec iv[2];
-
         iv[0].iov_base = hc->response;
         iv[0].iov_len = hc->responselen;
         iv[1].iov_base = &(hc->file_address[c->next_byte_index]);
-        iv[1].iov_len =
-                MIN( c->end_byte_index - c->next_byte_index, max_bytes );
+        iv[1].iov_len = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
         sz = writev(hc->conn_fd, iv, 2);
+        }
     }
 
     if (sz < 0 && errno == EINTR)

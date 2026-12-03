@@ -145,6 +145,7 @@ typedef struct {
     int should_linger;
     struct stat sb;
     int conn_fd;
+    int sendfile_fd;  /* -1 unopened, -2 unavailable; owned by this connection */
     char* file_address;
     } httpd_conn;
 
@@ -275,6 +276,8 @@ char* httpd_method_str( int method );
 
 /* Reallocate a string. */
 void httpd_realloc_str( char** strP, size_t* maxsizeP, size_t size );
+/* Nonfatal variant for request buffers; returns -1 on allocation failure. */
+int httpd_try_realloc_str( char** strP, size_t* maxsizeP, size_t size );
 
 /* Format a network socket to a string representation. */
 char* httpd_ntoa( httpd_sockaddr* saP );
