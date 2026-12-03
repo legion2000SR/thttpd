@@ -2196,7 +2196,11 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         size_t target = hc->read_size + 1000;
         if (target > header_limit)
             target = header_limit;
-        httpd_realloc_str(&hc->read_buf, &hc->read_size, target);
+        if (httpd_try_realloc_str(&hc->read_buf, &hc->read_size, target) < 0) {
+            syslog(LOG_WARNING, "out of memory growing request buffer");
+            clear_connection(c, tvP);
+            return;
+        }
     }
 
     available = hc->read_size - hc->read_idx;
