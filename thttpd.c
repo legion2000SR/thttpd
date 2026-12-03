@@ -2334,6 +2334,16 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     if (sz < 0 && errno == EINTR)
         return;
 
+#ifdef HAVE_EPOLL
+    /*
+     * EPOLLOUT is level-triggered.  On EAGAIN the kernel will notify us
+     * when the socket has room again; removing it from epoll and scheduling
+     * a timer only adds latency and timer churn under backpressure.
+     * Keep the existing fallback for other event backends and zero writes.
+     */
+    if (sz < 0 && (errno == EWOULDBLOCK || errno == EAGAIN))
+        return;
+#endif
     if (sz == 0 || (sz < 0 && (errno == EWOULDBLOCK || errno == EAGAIN))) {
         /* This shouldn't happen, but some kernels, e.g.
          ** SunOS 4.1.x, are broken and select() says that
