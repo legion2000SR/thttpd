@@ -151,7 +151,9 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         struct stat opened_sb;
         if (fstat(fd, &opened_sb) != 0 || !S_ISREG(opened_sb.st_mode) ||
             opened_sb.st_dev != sb.st_dev || opened_sb.st_ino != sb.st_ino ||
-            opened_sb.st_size != sb.st_size) {
+            opened_sb.st_size != sb.st_size ||
+            opened_sb.st_mtime != sb.st_mtime ||
+            opened_sb.st_ctime != sb.st_ctime) {
             (void) close(fd);
             syslog(LOG_ERR, "file changed or is not regular during map");
             return (void*) 0;
