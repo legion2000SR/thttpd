@@ -29,17 +29,6 @@ ACLOCAL_AMFLAGS = -I m4
 DIST_SUBDIRS = cgi-src extras
 SUBDIRS = cgi-src extras
 
-# Pathname of directory to install the CGI programs.
-WEBDIR = $(prefix)/www
-
-# CONFIGURE: The group that the web directory belongs to.  This is so that
-# the makeweb program can be installed set-group-id to that group, and make
-# subdirectories.  If you're not going to use makeweb, ignore this.
-WEBGROUP = www
-
-# CONFIGURE: Directory for CGI executables.
-CGIBINDIR = $(WEBDIR)/cgi-bin
-
 man_MANS = thttpd.8
 
 sbin_PROGRAMS = thttpd

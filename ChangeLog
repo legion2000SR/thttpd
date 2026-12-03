@@ -5,6 +5,18 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-03  Remove obsolete auxiliary components and archived README notes
+  - Remove the legacy phf CGI attack trap and its Automake target.
+  - Remove obsolete Red Hat RPM packaging from the upstream-era contrib tree.
+  - Condense README to current operational guidance; keep dated history here.
+  - Keep redirect, SSI, TLS and server features pending compatibility review.
+  - Generated Autotools inputs must be regenerated for release tarballs.
+
+2026-12-03  Legacy build-file cleanup
+  - Remove stale FILES inventory and duplicate BUILD-L2K.txt instructions.
+  - Remove unused top-level WEBDIR, WEBGROUP and CGIBINDIR make variables.
+  - Retain historical license text, required build inputs and CGI utilities.
+
 2026-12-03  CGI request-body framing hardening
   - Forward no more than Content-Length bytes from pre-read request data.
   - Remove the legacy trailing socket read that could consume subsequent data.
