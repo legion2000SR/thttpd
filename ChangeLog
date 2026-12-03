@@ -1,3 +1,28 @@
+thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
+=================================================================
+
+Entries are grouped newest first by recorded date. Within each day, the order
+is editorial unless a precise sequence is known. Undated upstream-derived
+changes remain in their own section.
+
+2026-12-03  Configurable CGI/PHP upload limit and concurrency accounting
+  - Add cgi_max_upload_mb in thttpd.conf (default 16 MiB).
+  - Reject missing Content-Length and oversized CGI POST bodies before fork.
+  - Restore the CGI concurrency counter when fork fails.
+  - GCC, Clang and sanitizer CI passed before merging PR #22.
+
+2026-12-03  HTTP request parser hardening
+  - Reject unsupported HTTP versions and embedded control characters.
+  - Build and regression tests passed before merging PR #21.
+
+2026-12-03  HTTP header accumulation hardening
+  - Bound Accept and Accept-Encoding accumulation and use recoverable allocation.
+  - Build and regression tests passed before merging PR #20.
+
+2026-12-03  Static-file snapshot hardening
+  - Avoid file-backed mmap SIGBUS on concurrent truncation by using snapshots.
+  - Improve cleanup on error; CI passed before merging PR #19.
+
 2026-12-02  Secure log rotation: reject symlinks and unsafe directories,
             validate file ownership and types, check filesystem failures,
             and reopen access logs with no-follow descriptor operations.
@@ -33,16 +58,16 @@
   - Reject Host port suffixes outside the TCP port range.
   - Document scope and limitations in README.md.
 
+2026-12-01  Incremental HTTP response hardening
+  - Add nosniff and referrer-policy headers to native HTTP responses.
+  - Add Vary: Accept-Encoding for native content-encoded responses.
+  - Document scope and outstanding major features; no claim of HTTP/2 or proxy support.
+
 2026-11-30  Process title capacity and absolute executable path
 	* Reserve Linux argv title space with one-time self-reexec, preventing
 	  truncation of listener port and absolute document root in ps aux.
 	* Resolve the executable path before chroot; retain OpenSSH-style worker
 	  labels and ports. Tested three prefork workers and an HTTP request.
-
-thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
-=================================================================
-
-Entries are ordered newest first. Changes recorded on the same day are shown in reverse entry order; exact times were not recorded.
 
 2026-11-30: Show serving document root in listener process title
 - Add `[root:ABSOLUTE_PATH]` to the OpenSSH-style prefork listener title.
@@ -187,7 +212,3 @@ Earlier 2.26-L2K changes (dates not established; based on source/docs)
 Known limitations: Real PHP-FPM and WordPress tests remain outstanding.
 This replaces the historical upstream ChangeLog as requested.
 
-2026-12-01  Incremental HTTP response hardening
-  - Add nosniff and referrer-policy headers to native HTTP responses.
-  - Add Vary: Accept-Encoding for native content-encoded responses.
-  - Document scope and outstanding major features; no claim of HTTP/2 or proxy support.
