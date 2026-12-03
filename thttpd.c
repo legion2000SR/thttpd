@@ -2119,10 +2119,12 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         c = &connects[first_free_connect];
         /* Make the httpd_conn if necessary. */
         if (c->hc == (httpd_conn*) 0) {
-            c->hc = NEW( httpd_conn, 1 );
+            c->hc = (httpd_conn*) calloc(1, sizeof(*c->hc));
             if (c->hc == (httpd_conn*) 0) {
-                syslog(LOG_CRIT, "out of memory allocating an httpd_conn");
-                exit(1);
+                /* Keep the free-list entry available and retry later. */
+                syslog(LOG_WARNING, "out of memory allocating an httpd_conn");
+                tmr_run(tvP);
+                return 0;
             }
             c->hc->initialized = 0;
             ++httpd_conn_count;
