@@ -189,23 +189,45 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     if (m->size == 0)
         m->addr = (void*) 1; /* arbitrary non-NULL address */
     else {
-        size_t size_size = (size_t) m->size; /* loses on files >2GB */
-#ifdef HAVE_MMAP
-        /* Map the file into memory. */
-        m->addr = mmap( 0, size_size, PROT_READ, MAP_PRIVATE, fd, 0 );
-        if ( m->addr == (void*) -1 && errno == ENOMEM )
-        {
-            /* Ooo, out of address space.  Free all unreferenced maps
-             ** and try again.
-             */
-            panic();
-            m->addr = mmap( 0, size_size, PROT_READ, MAP_PRIVATE, fd, 0 );
+        size_t size_size = (size_t) m->size;
+        if ((off_t) size_size != m->size) {
+            (void) close(fd);
+            free((void*) m);
+            --alloc_count;
+            return (void*) 0;
         }
-        if ( m->addr == (void*) -1 )
-        {
-            syslog( LOG_ERR, "mmap - %m" );
-            (void) close( fd );
-            free( (void*) m );
+#ifdef HAVE_MMAP
+        /* A file-backed mapping can raise SIGBUS if another process
+         * truncates the file while a response is in progress.  Snapshot
+         * into anonymous memory so later filesystem changes cannot crash
+         * a worker or change bytes halfway through a response. */
+        m->addr = mmap(0, size_size, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m->addr == MAP_FAILED && errno == ENOMEM) {
+            panic();
+            m->addr = mmap(0, size_size, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        }
+        if (m->addr == MAP_FAILED) {
+            syslog(LOG_ERR, "anonymous mmap - %m");
+            (void) close(fd);
+            free((void*) m);
+            --alloc_count;
+            return (void*) 0;
+        }
+        if (httpd_read_fully(fd, m->addr, size_size) != size_size) {
+            syslog(LOG_WARNING, "file changed while creating response snapshot");
+            (void) munmap(m->addr, size_size);
+            (void) close(fd);
+            free((void*) m);
+            --alloc_count;
+            return (void*) 0;
+        }
+        if (mprotect(m->addr, size_size, PROT_READ) < 0) {
+            syslog(LOG_ERR, "mprotect response snapshot - %m");
+            (void) munmap(m->addr, size_size);
+            (void) close(fd);
+            free((void*) m);
             --alloc_count;
             return (void*) 0;
         }
@@ -229,6 +251,7 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         if (httpd_read_fully(fd, m->addr, size_size) != size_size) {
             syslog(LOG_ERR, "read - %m");
             (void) close(fd);
+            free(m->addr);
             free((void*) m);
             --alloc_count;
             return (void*) 0;
@@ -240,6 +263,13 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     /* Put the Map into the hash table. */
     if (add_hash(m) < 0) {
         syslog(LOG_ERR, "add_hash() failure");
+        if (m->size != 0) {
+#ifdef HAVE_MMAP
+            (void) munmap(m->addr, (size_t) m->size);
+#else
+            free(m->addr);
+#endif
+        }
         free((void*) m);
         --alloc_count;
         return (void*) 0;
