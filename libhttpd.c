@@ -2868,6 +2868,8 @@ static int ls(httpd_conn* hc) {
         ++hc->hs->cgi_count;
         r = fork();
         if (r < 0) {
+            /* No child was created; do not consume a CGI concurrency slot. */
+            --hc->hs->cgi_count;
             syslog(LOG_ERR, "fork - %m");
             closedir(dirp);
             httpd_send_err(hc, 500, err500title, "", err500form,
@@ -3702,11 +3704,23 @@ static void cgi_child(httpd_conn* hc) {
     _exit(1);
 }
 
+/* Configured in thttpd.conf; enforced before forking CGI/PHP handlers. */
+size_t cgi_max_upload_bytes = 16U * 1024U * 1024U;
+
 static int cgi(httpd_conn* hc) {
     int r;
     ClientData client_data;
 
     if (hc->method == METHOD_GET || hc->method == METHOD_POST) {
+        /* Refuse unbounded uploads before forking a CGI/PHP worker.
+         * Keep the limit independent of client-supplied Content-Length. */
+        if (hc->method == METHOD_POST &&
+            (hc->contentlength == (size_t)-1 ||
+             hc->contentlength > cgi_max_upload_bytes)) {
+            httpd_send_err(hc, 413, "Payload Too Large", "",
+                          "Request body exceeds the CGI upload limit.", "");
+            return -1;
+        }
         if (hc->hs->cgi_limit != 0 && hc->hs->cgi_count >= hc->hs->cgi_limit) {
             httpd_send_err(hc, 503, httpd_err503title, "", httpd_err503form,
                     hc->encodedurl);
