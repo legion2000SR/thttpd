@@ -23,7 +23,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin nginx python3
       - name: Build thttpd
         run: autoreconf -fiv && bash ./configure && make -j2
-      # Run identical payload and concurrency settings for both servers.\n      - name: Compare static HTTP performance
+      # Run identical payload and concurrency settings for both servers.
+      - name: Compare static HTTP performance
         run: |
           set -o pipefail
           python3 tests/benchmark_nginx.py --requests 1000 --rounds 3 --payload-size 4096 --concurrency 1 10 30 100 500 | tee benchmark-4k.json
