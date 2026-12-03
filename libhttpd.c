@@ -1737,7 +1737,9 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
 
     if (!hc->initialized) {
         hc->read_size = 0;
-        /* Most request headers fit in one page. Avoid an extra allocation and\n         * read syscall for ordinary browser requests. */\n        httpd_realloc_str(&hc->read_buf, &hc->read_size, 4096);
+        /* Most request headers fit in one page. Avoid an extra allocation and
+         * read syscall for ordinary browser requests. */
+        httpd_realloc_str(&hc->read_buf, &hc->read_size, 4096);
         hc->maxdecodedurl = hc->maxorigfilename = hc->maxexpnfilename =
                 hc->maxencodings = hc->maxpathinfo = hc->maxquery =
                         hc->maxaccept = hc->maxaccepte = hc->maxreqhost =
