@@ -5,6 +5,10 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-03  CGI request-body framing hardening
+  - Forward no more than Content-Length bytes from pre-read request data.
+  - Remove the legacy trailing socket read that could consume subsequent data.
+
 2026-12-03  Configurable CGI/PHP upload limit and concurrency accounting
   - Add cgi_max_upload_mb in thttpd.conf (default 16 MiB).
   - Reject missing Content-Length and oversized CGI POST bodies before fork.
