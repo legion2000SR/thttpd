@@ -1290,25 +1290,16 @@ worker_event_loop: ;
             continue;
         }
 
-        /* Is it a new connection? */
+        /* Accept ready listeners, but also service connections that were
+         * already readable or writable in this poll cycle.  Previously a
+         * busy listener caused an immediate continue, starving active
+         * clients under sustained connection churn. */
         if (hs != (httpd_server*) 0 && hs->listen6_fd != -1
-                && fdwatch_check_fd(hs->listen6_fd)) {
-            if (handle_newconnect(&tv, hs->listen6_fd))
-                /* Go around the loop and do another fdwatch, rather than
-                 ** dropping through and processing existing connections.
-                 ** New connections always get priority.
-                 */
-                continue;
-        }
+                && fdwatch_check_fd(hs->listen6_fd))
+            (void) handle_newconnect(&tv, hs->listen6_fd);
         if (hs != (httpd_server*) 0 && hs->listen4_fd != -1
-                && fdwatch_check_fd(hs->listen4_fd)) {
-            if (handle_newconnect(&tv, hs->listen4_fd))
-                /* Go around the loop and do another fdwatch, rather than
-                 ** dropping through and processing existing connections.
-                 ** New connections always get priority.
-                 */
-                continue;
-        }
+                && fdwatch_check_fd(hs->listen4_fd))
+            (void) handle_newconnect(&tv, hs->listen4_fd);
 
         /* Find the connections that need servicing. */
         while ((c = (connecttab*) fdwatch_get_next_client_data())
@@ -2111,11 +2102,13 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
     connecttab* c;
     ClientData client_data;
 
-    /* This loops until the accept() fails, trying to start new
-     ** connections as fast as possible so we don't overrun the
-     ** listen queue.
-     */
+    /* Bound accept work per event-loop iteration so an incoming flood
+     * cannot indefinitely delay existing clients or timer processing.
+     * Level-triggered listeners will be reported again while pending. */
+    int accepted = 0;
     for (;;) {
+        if (accepted >= 64)
+            return 0;
         /* Is there room in the connection table? */
         if (num_connects >= max_connects
 
@@ -2169,6 +2162,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
             continue;
         }
 #endif
+        ++accepted;
         c->conn_state = CNST_READING;
         /* Pop it off the free list. */
         first_free_connect = c->next_free_connect;
