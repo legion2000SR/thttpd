@@ -44,6 +44,7 @@ Set `vhost=1` to enable virtual hosting or `vhost=0` to disable it. Legacy bare 
 | `log_rotate_size`, `log_rotate_keep` | Built-in size-based log rotation (MiB; default disabled, 5 backups) |
 | `max_age` | Cache lifetime in seconds |
 | `cgipat`, `cgilimit` | CGI path pattern and concurrency limit |
+| `cgi_max_upload_mb` | Maximum CGI/PHP POST upload size in MiB (default 16; positive whole number) |
 | `throttles` | URL bandwidth throttle file |
 | `vhost`, `globalpasswd` | Bare switches for legacy hostname directories and global password file |
 | `vhost_map`, `vhost_default` | Explicit hostname-to-directory mapping and optional fallback |
@@ -90,7 +91,7 @@ On Linux, `ps auxww` displays the listener port and document root, and compact w
 
 ## CGI and PHP-FPM
 
-CGI execution is restricted by `cgipat`; optional `local_cgi_hardening` settings bound child resource use. PHP-FPM is experimental and uses a Unix socket:
+CGI execution is restricted by `cgipat`; optional `local_cgi_hardening` settings bound child resource use. The `cgi_max_upload_mb` setting limits CGI/PHP POST request bodies before a CGI worker is forked. The default is 16 MiB (1 MiB = 1,048,576 bytes); missing Content-Length or bodies exceeding the limit receive HTTP 413. Set a positive whole number, for example `cgi_max_upload_mb=100` for 100 MiB. This is separate from PHP-FPM's `php_max_request_body_bytes` limit; set both appropriately when using PHP-FPM. PHP-FPM is experimental and uses a Unix socket:
 
 ```ini
 php_enabled=1
