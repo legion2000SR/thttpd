@@ -175,7 +175,6 @@ static char* hostname_map( char* hostname );
 static char** make_envp(httpd_conn* hc);
 static char** make_argp(httpd_conn* hc);
 static void cgi_interpose_input(httpd_conn* hc, int wfd);
-static void post_post_garbage_hack(httpd_conn* hc);
 static void cgi_interpose_output(httpd_conn* hc, int rfd);
 static void cgi_child(httpd_conn* hc);
 static int cgi(httpd_conn* hc);
@@ -3302,7 +3301,10 @@ static void cgi_interpose_input(httpd_conn* hc, int wfd) {
     ssize_t r;
     char buf[1024];
 
+    /* Never pass bytes belonging to a subsequent pipelined request to CGI. */
     c = hc->read_idx - hc->checked_idx;
+    if (c > hc->contentlength)
+        c = hc->contentlength;
     if (c > 0) {
         if (httpd_write_fully(wfd, &(hc->read_buf[hc->checked_idx]), c) != c)
             return;
@@ -3319,28 +3321,8 @@ static void cgi_interpose_input(httpd_conn* hc, int wfd) {
             return;
         c += r;
     }
-    post_post_garbage_hack(hc);
 }
 
-/* Special hack to deal with broken browsers that send a LF or CRLF
- ** after POST data, causing TCP resets - we just read and discard up
- ** to 2 bytes.  Unfortunately this doesn't fix the problem for CGIs
- ** which avoid the interposer process due to their POST data being
- ** short.  Creating an interposer process for all POST CGIs is
- ** unacceptably expensive.  The eventual fix will come when interposing
- ** gets integrated into the main loop as a tasklet instead of a process.
- */
-static void post_post_garbage_hack(httpd_conn* hc) {
-    char buf[2];
-
-    /* If we are in a sub-process, turn on no-delay mode in case we
-     ** previously cleared it.
-     */
-    if (sub_process)
-        httpd_set_ndelay(hc->conn_fd);
-    /* And read up to 2 bytes. */
-    (void) read(hc->conn_fd, buf, sizeof(buf));
-}
 
 /* This routine is used for parsed-header CGIs.  The idea here is that the
  ** CGI can return special headers such as "Status:" and "Location:" which
