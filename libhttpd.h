@@ -145,6 +145,7 @@ typedef struct {
     int should_linger;
     struct stat sb;
     int conn_fd;
+    int sendfile_fd;  /* -1 unopened, -2 unavailable; owned by this connection */
     char* file_address;
     } httpd_conn;
 
