@@ -5,6 +5,12 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-03  Event-loop fairness under connection churn
+  - Process already-ready client sockets after accepting new connections.
+  - Bound each listener's accept batch to 64 per event-loop iteration.
+  - Prevent a continuously readable listener from starving existing clients.
+  - Benchmark and regression validation required before merging.
+
 2026-12-03  Remove obsolete auxiliary components and archived README notes
   - Remove the legacy phf CGI attack trap and its Automake target.
   - Remove obsolete Red Hat RPM packaging from the upstream-era contrib tree.
