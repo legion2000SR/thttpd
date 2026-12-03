@@ -3661,15 +3661,19 @@ static void cgi_child(httpd_conn* hc) {
      ** spec, but it's what other HTTP servers do.
      */
     directory = strdup(hc->expnfilename);
-    if (directory == (char*) 0)
-        binary = hc->expnfilename; /* ignore errors */
-    else {
-        binary = strrchr(directory, '/');
-        if (binary == (char*) 0)
-            binary = hc->expnfilename;
-        else {
-            *binary++ = '\0';
-            (void) chdir(directory); /* ignore errors */
+    if (directory == (char*) 0) {
+        syslog(LOG_ERR, "out of memory preparing CGI path");
+        _exit(1);
+    }
+    binary = strrchr(directory, '/');
+    if (binary == (char*) 0) {
+        binary = directory;
+    } else {
+        *binary++ = '\0';
+        if (chdir(directory) < 0) {
+            syslog(LOG_ERR, "cannot enter CGI directory - %m");
+            free(directory);
+            _exit(1);
         }
     }
 
