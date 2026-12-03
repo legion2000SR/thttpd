@@ -2177,26 +2177,34 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     ClientData client_data;
     httpd_conn* hc = c->hc;
 
-    /* Is there room in our buffer to read more bytes? */
-    if (hc->read_idx >= hc->read_size) {
-        if (hc->read_size > (
+    /* Bound incomplete request headers even when DDoS filtering is disabled.
+     * Do not allocate or read beyond the configured header ceiling. */
+    const size_t header_limit =
 #if DDOS_ENABLED
-            DDOS_MAX_HEADER_BYTES
+        DDOS_MAX_HEADER_BYTES;
 #else
-            5000
+        5000;
 #endif
-            )) {
-            httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form,
-                    "");
-            finish_connection(c, tvP);
-            return;
-        }
-        httpd_realloc_str(&hc->read_buf, &hc->read_size, hc->read_size + 1000);
+    size_t available;
+
+    if (hc->read_idx >= header_limit) {
+        httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
+        finish_connection(c, tvP);
+        return;
+    }
+    if (hc->read_idx >= hc->read_size) {
+        size_t target = hc->read_size + 1000;
+        if (target > header_limit)
+            target = header_limit;
+        httpd_realloc_str(&hc->read_buf, &hc->read_size, target);
     }
 
-    /* Read some more bytes. */
-    sz = read(hc->conn_fd, &(hc->read_buf[hc->read_idx]),
-            hc->read_size - hc->read_idx);
+    available = hc->read_size - hc->read_idx;
+    if (available > header_limit - hc->read_idx)
+        available = header_limit - hc->read_idx;
+
+    /* Read only as many bytes as the header limit permits. */
+    sz = read(hc->conn_fd, &(hc->read_buf[hc->read_idx]), available);
     if (sz == 0) {
         httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
         finish_connection(c, tvP);
