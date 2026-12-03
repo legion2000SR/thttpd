@@ -40,10 +40,9 @@ AM_CPPFLAGS = -I$(top_srcdir)
 man_MANS = redirect.8 ssi.8
 
 cgibindir = $(WEBDIR)/cgi-bin
-cgibin_PROGRAMS = redirect ssi phf
+cgibin_PROGRAMS = redirect ssi
 redirect_SOURCES = redirect.c
 ssi_SOURCES = ssi.c $(top_srcdir)/match.c
-phf_SOURCES = phf.c
 
 
 EXTRA_DIST = redirect.8 ssi.8
