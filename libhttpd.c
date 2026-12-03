@@ -3704,6 +3704,9 @@ static void cgi_child(httpd_conn* hc) {
     _exit(1);
 }
 
+/* Configured in thttpd.conf; enforced before forking CGI/PHP handlers. */
+size_t cgi_max_upload_bytes = 16U * 1024U * 1024U;
+
 static int cgi(httpd_conn* hc) {
     int r;
     ClientData client_data;
@@ -3713,7 +3716,7 @@ static int cgi(httpd_conn* hc) {
          * Keep the limit independent of client-supplied Content-Length. */
         if (hc->method == METHOD_POST &&
             (hc->contentlength == (size_t)-1 ||
-             hc->contentlength > 16U * 1024U * 1024U)) {
+             hc->contentlength > cgi_max_upload_bytes)) {
             httpd_send_err(hc, 413, "Payload Too Large", "",
                           "Request body exceeds the CGI upload limit.", "");
             return -1;
