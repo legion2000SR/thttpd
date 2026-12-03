@@ -3707,6 +3707,15 @@ static int cgi(httpd_conn* hc) {
     ClientData client_data;
 
     if (hc->method == METHOD_GET || hc->method == METHOD_POST) {
+        /* Refuse unbounded uploads before forking a CGI/PHP worker.
+         * Keep the limit independent of client-supplied Content-Length. */
+        if (hc->method == METHOD_POST &&
+            (hc->contentlength == (size_t)-1 ||
+             hc->contentlength > 16U * 1024U * 1024U)) {
+            httpd_send_err(hc, 413, "Payload Too Large", "",
+                          "Request body exceeds the CGI upload limit.", "");
+            return -1;
+        }
         if (hc->hs->cgi_limit != 0 && hc->hs->cgi_count >= hc->hs->cgi_limit) {
             httpd_send_err(hc, 503, httpd_err503title, "", httpd_err503form,
                     hc->encodedurl);
