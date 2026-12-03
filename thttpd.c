@@ -194,6 +194,8 @@ static char process_docroot[4096];
 static int do_chroot, no_log, no_symlink_check, do_vhost, do_global_passwd;
 static char* cgi_pattern;
 static int cgi_limit;
+/* Shared with libhttpd.c, which checks uploads before forking. */
+extern size_t cgi_max_upload_bytes;
 static char* url_pattern;
 static int no_empty_referrers;
 static char* local_pattern;
@@ -1670,6 +1672,22 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "cgilimit") == 0) {
                 value_required(name, value);
                 cgi_limit = atoi(value);
+            } else if (strcasecmp(name, "cgi_max_upload_bytes") == 0) {
+                unsigned long long parsed;
+                char* end;
+                value_required(name, value);
+                if (*value == '-' || *value == '+') {
+                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\\n", value);
+                    exit(1);
+                }
+                errno = 0;
+                parsed = strtoull(value, &end, 10);
+                if (errno == ERANGE || end == value || *end != '\\0' ||
+                    parsed == 0 || parsed > (size_t)-1) {
+                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\\n", value);
+                    exit(1);
+                }
+                cgi_max_upload_bytes = (size_t) parsed;
             } else if (strcasecmp(name, "urlpat") == 0) {
                 value_required(name, value);
                 url_pattern = e_strdup(value);
