@@ -1677,14 +1677,14 @@ static void read_config(char* filename) {
                 char* end;
                 value_required(name, value);
                 if (*value == '-' || *value == '+') {
-                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\\n", value);
+                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\n", value);
                     exit(1);
                 }
                 errno = 0;
                 parsed = strtoull(value, &end, 10);
-                if (errno == ERANGE || end == value || *end != '\\0' ||
+                if (errno == ERANGE || end == value || *end != '\0' ||
                     parsed == 0 || parsed > (size_t)-1) {
-                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\\n", value);
+                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\n", value);
                     exit(1);
                 }
                 cgi_max_upload_bytes = (size_t) parsed;
