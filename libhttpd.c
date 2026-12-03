@@ -2868,6 +2868,8 @@ static int ls(httpd_conn* hc) {
         ++hc->hs->cgi_count;
         r = fork();
         if (r < 0) {
+            /* No child was created; do not consume a CGI concurrency slot. */
+            --hc->hs->cgi_count;
             syslog(LOG_ERR, "fork - %m");
             closedir(dirp);
             httpd_send_err(hc, 500, err500title, "", err500form,
