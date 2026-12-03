@@ -2278,38 +2278,32 @@ int httpd_parse_request(httpd_conn* hc) {
                             httpd_err400form, "");
                     return -1;
                 }
-            } else if (strncasecmp(buf, "Accept:", 7) == 0) {
-                cp = &buf[7];
-                cp += strspn(cp, " \t");
-                if (hc->accept[0] != '\0') {
-                    if (strlen(hc->accept) > 5000) {
-                        syslog(LOG_ERR, "%.80s way too much Accept: data",
-                                httpd_ntoa(&hc->client_addr));
-                        continue;
-                    }
-                    httpd_realloc_str(&hc->accept, &hc->maxaccept,
-                            strlen(hc->accept) + 2 + strlen(cp));
-                    (void) strcat(hc->accept, ", ");
-                } else
-                    httpd_realloc_str(&hc->accept, &hc->maxaccept, strlen(cp));
-                (void) strcat(hc->accept, cp);
-            } else if (strncasecmp(buf, "Accept-Encoding:", 16) == 0) {
-                cp = &buf[16];
-                cp += strspn(cp, " \t");
-                if (hc->accepte[0] != '\0') {
-                    if (strlen(hc->accepte) > 5000) {
-                        syslog(LOG_ERR,
-                                "%.80s way too much Accept-Encoding: data",
-                                httpd_ntoa(&hc->client_addr));
-                        continue;
-                    }
-                    httpd_realloc_str(&hc->accepte, &hc->maxaccepte,
-                            strlen(hc->accepte) + 2 + strlen(cp));
-                    (void) strcat(hc->accepte, ", ");
-                } else
-                    httpd_realloc_str(&hc->accepte, &hc->maxaccepte,
-                            strlen(cp));
-                (void) strcpy(hc->accepte, cp);
+            } else if (strncasecmp(buf, "Accept:", 7) == 0 ||
+                       strncasecmp(buf, "Accept-Encoding:", 16) == 0) {
+                int encoding = strncasecmp(buf, "Accept-Encoding:", 16) == 0;
+                char** value = encoding ? &hc->accepte : &hc->accept;
+                size_t* capacity = encoding ? &hc->maxaccepte : &hc->maxaccept;
+                size_t oldlen = strlen(*value);
+                size_t addlen;
+                size_t separator = oldlen ? 2 : 0;
+                cp = &buf[encoding ? 16 : 7];
+                cp += strspn(cp, " \\t");
+                addlen = strlen(cp);
+                /* Bound both individual and accumulated values. */
+                if (oldlen > 5000 || addlen > 5000 ||
+                    separator + addlen > 5000 - oldlen) {
+                    httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
+                    return -1;
+                }
+                if (httpd_try_realloc_str(value, capacity,
+                                         oldlen + separator + addlen) < 0) {
+                    httpd_send_err(hc, 503, httpd_err503title, "",
+                                  httpd_err503form, "");
+                    return -1;
+                }
+                if (separator)
+                    memcpy(*value + oldlen, ", ", separator);
+                memcpy(*value + oldlen + separator, cp, addlen + 1);
             } else if (strncasecmp(buf, "Accept-Language:", 16) == 0) {
                 cp = &buf[16];
                 cp += strspn(cp, " \t");
