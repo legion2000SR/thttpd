@@ -38,6 +38,9 @@
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#ifdef __linux__
+#include <sys/sendfile.h>
+#endif
 #include <netinet/tcp.h>
 
 #include <errno.h>
@@ -2312,22 +2315,61 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     else
         max_bytes = c->max_limit / 4; /* send at most 1/4 seconds worth */
 
-    /* Do we need to write the headers first? */
+    /*
+     * Linux can transfer large regular files from page cache to the socket
+     * without copying them through userspace.  Keep the mmap path for
+     * headers, smaller files and unsupported sendfile destinations.
+     * Open only once per connection and verify the file still matches the
+     * inode and size that were authorised and mapped for this request.
+     */
+#ifdef __linux__
+    if (hc->responselen == 0 && hc->sendfile_fd == -1 &&
+        hc->sb.st_size >= 65536 && c->next_byte_index < c->end_byte_index) {
+        int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                st.st_dev == hc->sb.st_dev && st.st_ino == hc->sb.st_ino &&
+                st.st_size == hc->sb.st_size && st.st_mtime == hc->sb.st_mtime &&
+                st.st_ctime == hc->sb.st_ctime)
+                hc->sendfile_fd = fd;
+            else {
+                (void) close(fd);
+                hc->sendfile_fd = -2;
+            }
+        } else
+            hc->sendfile_fd = -2;
+    }
+    if (hc->responselen == 0 && hc->sendfile_fd >= 0) {
+        off_t offset = c->next_byte_index;
+        size_t count = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
+        /* Bound each syscall so a busy connection cannot monopolise a worker. */
+        count = MIN(count, (size_t)1048576);
+        sz = (int) sendfile(hc->conn_fd, hc->sendfile_fd, &offset, count);
+        if (sz == 0 && count != 0) {
+            /* Truncation after open: never loop indefinitely on EOF. */
+            clear_connection(c, tvP);
+            return;
+        }
+        if (sz < 0 && (errno == EINVAL || errno == ENOSYS ||
+                       errno == EOPNOTSUPP)) {
+            (void) close(hc->sendfile_fd);
+            hc->sendfile_fd = -2;
+            /* Fall back to the already authorised mmap. */
+            sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
+                       MIN(c->end_byte_index - c->next_byte_index, max_bytes));
+        }
+    } else
+#endif
     if (hc->responselen == 0) {
-        /* No, just write the file. */
         sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
-                MIN( c->end_byte_index - c->next_byte_index, max_bytes ));
+                   MIN(c->end_byte_index - c->next_byte_index, max_bytes));
     } else {
-        /* Yes.  We'll combine headers and file into a single writev(),
-         ** hoping that this generates a single packet.
-         */
         struct iovec iv[2];
-
         iv[0].iov_base = hc->response;
         iv[0].iov_len = hc->responselen;
         iv[1].iov_base = &(hc->file_address[c->next_byte_index]);
-        iv[1].iov_len =
-                MIN( c->end_byte_index - c->next_byte_index, max_bytes );
+        iv[1].iov_len = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
         sz = writev(hc->conn_fd, iv, 2);
     }
 
