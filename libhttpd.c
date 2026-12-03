@@ -131,33 +131,6 @@ static int initialize_listen_socket(httpd_sockaddr* saP);
 static void add_response(httpd_conn* hc, char* str);
 static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         char* extraheads, char* type, off_t length, time_t mod);
-/* Unlike httpd_realloc_str(), leave the original buffer and capacity
- * untouched on failure so the caller can reject just this connection. */
-int httpd_try_realloc_str(char** strP, size_t* maxsizeP, size_t size) {
-    size_t capacity;
-    char* resized;
-
-    if (size <= *maxsizeP && *strP != (char*) 0)
-        return 0;
-    if (size == (size_t)-1) {
-        errno = ENOMEM;
-        return -1;
-    }
-    capacity = size + 1;
-    if (capacity < 200)
-        capacity = 200;
-    resized = (char*) realloc(*strP, capacity);
-    if (resized == (char*) 0)
-        return -1;
-    if (*maxsizeP == 0)
-        ++str_alloc_count;
-    str_alloc_size += capacity - 1;
-    str_alloc_size -= *maxsizeP;
-    *strP = resized;
-    *maxsizeP = capacity - 1;
-    return 0;
-}
-
 static void send_response(httpd_conn* hc, int status, char* title,
         char* extraheads, char* form, char* arg);
 static void send_response_tail(httpd_conn* hc);
@@ -722,6 +695,35 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
 
 static int str_alloc_count = 0;
 static size_t str_alloc_size = 0;
+
+/* Unlike httpd_realloc_str(), leave the original buffer and capacity
+ * untouched on failure so the caller can reject just this connection. */
+int httpd_try_realloc_str(char** strP, size_t* maxsizeP, size_t size) {
+    size_t capacity;
+    char* resized;
+
+    if (size <= *maxsizeP && *strP != (char*) 0)
+        return 0;
+    if (size == (size_t)-1) {
+        errno = ENOMEM;
+        return -1;
+    }
+    capacity = size + 1;
+    if (capacity < 200)
+        capacity = 200;
+    resized = (char*) realloc(*strP, capacity);
+    if (resized == (char*) 0)
+        return -1;
+    if (*maxsizeP == 0)
+        ++str_alloc_count;
+    str_alloc_size += capacity - 1;
+    str_alloc_size -= *maxsizeP;
+    *strP = resized;
+    *maxsizeP = capacity - 1;
+    return 0;
+}
+
+
 
 void httpd_realloc_str(char** strP, size_t* maxsizeP, size_t size) {
     if (*maxsizeP == 0) {
