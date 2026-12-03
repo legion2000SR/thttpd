@@ -191,24 +191,33 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     else {
         size_t size_size = (size_t) m->size; /* loses on files >2GB */
 #ifdef HAVE_MMAP
-        /* Map the file into memory. */
-        m->addr = mmap( 0, size_size, PROT_READ, MAP_PRIVATE, fd, 0 );
-        if ( m->addr == (void*) -1 && errno == ENOMEM )
-        {
-            /* Ooo, out of address space.  Free all unreferenced maps
-             ** and try again.
-             */
+        /* A file-backed mapping can raise SIGBUS if another process
+         * truncates the file while a response is in progress.  Snapshot
+         * into anonymous memory so later filesystem changes cannot crash
+         * a worker or change bytes halfway through a response. */
+        m->addr = mmap(0, size_size, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m->addr == MAP_FAILED && errno == ENOMEM) {
             panic();
-            m->addr = mmap( 0, size_size, PROT_READ, MAP_PRIVATE, fd, 0 );
+            m->addr = mmap(0, size_size, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         }
-        if ( m->addr == (void*) -1 )
-        {
-            syslog( LOG_ERR, "mmap - %m" );
-            (void) close( fd );
-            free( (void*) m );
+        if (m->addr == MAP_FAILED) {
+            syslog(LOG_ERR, "anonymous mmap - %m");
+            (void) close(fd);
+            free((void*) m);
             --alloc_count;
             return (void*) 0;
         }
+        if (httpd_read_fully(fd, m->addr, size_size) != size_size) {
+            syslog(LOG_WARNING, "file changed while creating response snapshot");
+            (void) munmap(m->addr, size_size);
+            (void) close(fd);
+            free((void*) m);
+            --alloc_count;
+            return (void*) 0;
+        }
+        (void) mprotect(m->addr, size_size, PROT_READ);
 #else /* HAVE_MMAP */
         /* Read the file into memory. */
         m->addr = (void*) malloc(size_size);
