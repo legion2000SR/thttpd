@@ -2064,9 +2064,12 @@ int httpd_parse_request(httpd_conn* hc) {
     int saw_host = 0;
     size_t raw_i;
 
-    /* A NUL in the wire request must not terminate parsing early. */
+    /* Reject embedded controls other than the HTTP framing bytes.
+     * A proxy and this server must not disagree about field boundaries. */
     for (raw_i = 0; raw_i < hc->read_idx; ++raw_i) {
-        if (hc->read_buf[raw_i] == '\0') {
+        unsigned char c = (unsigned char) hc->read_buf[raw_i];
+        if (c == 0 || (c < 0x20 && c != '\r' && c != '\n' && c != '\t')
+                   || c == 0x7f) {
             httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
             return -1;
         }
@@ -2096,6 +2099,14 @@ int httpd_parse_request(httpd_conn* hc) {
                 hc->one_one = 1;
         }
     }
+    /* Only supported HTTP versions have unambiguous framing rules. */
+    if (strcmp(protocol, "HTTP/0.9") != 0 &&
+        strcmp(protocol, "HTTP/1.0") != 0 &&
+        strcmp(protocol, "HTTP/1.1") != 0) {
+        httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
+        return -1;
+    }
+    hc->one_one = strcmp(protocol, "HTTP/1.1") == 0;
     hc->protocol = protocol;
 
     /* Check for HTTP/1.1 absolute URL. */
@@ -3650,15 +3661,19 @@ static void cgi_child(httpd_conn* hc) {
      ** spec, but it's what other HTTP servers do.
      */
     directory = strdup(hc->expnfilename);
-    if (directory == (char*) 0)
-        binary = hc->expnfilename; /* ignore errors */
-    else {
-        binary = strrchr(directory, '/');
-        if (binary == (char*) 0)
-            binary = hc->expnfilename;
-        else {
-            *binary++ = '\0';
-            (void) chdir(directory); /* ignore errors */
+    if (directory == (char*) 0) {
+        syslog(LOG_ERR, "out of memory preparing CGI path");
+        _exit(1);
+    }
+    binary = strrchr(directory, '/');
+    if (binary == (char*) 0) {
+        binary = directory;
+    } else {
+        *binary++ = '\0';
+        if (chdir(directory) < 0) {
+            syslog(LOG_ERR, "cannot enter CGI directory - %m");
+            free(directory);
+            _exit(1);
         }
     }
 
