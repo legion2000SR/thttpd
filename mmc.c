@@ -189,7 +189,13 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     if (m->size == 0)
         m->addr = (void*) 1; /* arbitrary non-NULL address */
     else {
-        size_t size_size = (size_t) m->size; /* loses on files >2GB */
+        size_t size_size = (size_t) m->size;
+        if ((off_t) size_size != m->size) {
+            (void) close(fd);
+            free((void*) m);
+            --alloc_count;
+            return (void*) 0;
+        }
 #ifdef HAVE_MMAP
         /* A file-backed mapping can raise SIGBUS if another process
          * truncates the file while a response is in progress.  Snapshot
@@ -217,7 +223,14 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
             --alloc_count;
             return (void*) 0;
         }
-        (void) mprotect(m->addr, size_size, PROT_READ);
+        if (mprotect(m->addr, size_size, PROT_READ) < 0) {
+            syslog(LOG_ERR, "mprotect response snapshot - %m");
+            (void) munmap(m->addr, size_size);
+            (void) close(fd);
+            free((void*) m);
+            --alloc_count;
+            return (void*) 0;
+        }
 #else /* HAVE_MMAP */
         /* Read the file into memory. */
         m->addr = (void*) malloc(size_size);
@@ -238,6 +251,7 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         if (httpd_read_fully(fd, m->addr, size_size) != size_size) {
             syslog(LOG_ERR, "read - %m");
             (void) close(fd);
+            free(m->addr);
             free((void*) m);
             --alloc_count;
             return (void*) 0;
@@ -249,6 +263,13 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     /* Put the Map into the hash table. */
     if (add_hash(m) < 0) {
         syslog(LOG_ERR, "add_hash() failure");
+        if (m->size != 0) {
+#ifdef HAVE_MMAP
+            (void) munmap(m->addr, (size_t) m->size);
+#else
+            free(m->addr);
+#endif
+        }
         free((void*) m);
         --alloc_count;
         return (void*) 0;
