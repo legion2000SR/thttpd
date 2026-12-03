@@ -131,6 +131,33 @@ static int initialize_listen_socket(httpd_sockaddr* saP);
 static void add_response(httpd_conn* hc, char* str);
 static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         char* extraheads, char* type, off_t length, time_t mod);
+/* Unlike httpd_realloc_str(), leave the original buffer and capacity
+ * untouched on failure so the caller can reject just this connection. */
+int httpd_try_realloc_str(char** strP, size_t* maxsizeP, size_t size) {
+    size_t capacity;
+    char* resized;
+
+    if (size <= *maxsizeP && *strP != (char*) 0)
+        return 0;
+    if (size == (size_t)-1) {
+        errno = ENOMEM;
+        return -1;
+    }
+    capacity = size + 1;
+    if (capacity < 200)
+        capacity = 200;
+    resized = (char*) realloc(*strP, capacity);
+    if (resized == (char*) 0)
+        return -1;
+    if (*maxsizeP == 0)
+        ++str_alloc_count;
+    str_alloc_size += capacity - 1;
+    str_alloc_size -= *maxsizeP;
+    *strP = resized;
+    *maxsizeP = capacity - 1;
+    return 0;
+}
+
 static void send_response(httpd_conn* hc, int status, char* title,
         char* extraheads, char* form, char* arg);
 static void send_response_tail(httpd_conn* hc);
@@ -1739,7 +1766,10 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
         hc->read_size = 0;
         /* Most request headers fit in one page. Avoid an extra allocation and
          * read syscall for ordinary browser requests. */
-        httpd_realloc_str(&hc->read_buf, &hc->read_size, 4096);
+        if (httpd_try_realloc_str(&hc->read_buf, &hc->read_size, 4096) < 0) {
+            syslog(LOG_WARNING, "out of memory allocating request buffer");
+            return GC_FAIL;
+        }
         hc->maxdecodedurl = hc->maxorigfilename = hc->maxexpnfilename =
                 hc->maxencodings = hc->maxpathinfo = hc->maxquery =
                         hc->maxaccept = hc->maxaccepte = hc->maxreqhost =
