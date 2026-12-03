@@ -2098,10 +2098,21 @@ int httpd_parse_request(httpd_conn* hc) {
     hc->encodedurl = url;
     httpd_realloc_str(&hc->decodedurl, &hc->maxdecodedurl,
             strlen(hc->encodedurl));
-    /* Reject percent-encoded NULs in any URL component. */
+    /* Validate URL escapes before decoding.  Embedded control bytes and
+     * backslashes can produce different paths in downstream components. */
     for (cp = hc->encodedurl; *cp != '\0'; ++cp) {
-        if (cp[0] == '%' && cp[1] != '\0' && cp[2] != '\0'
-                && cp[1] == '0' && cp[2] == '0') {
+        unsigned char ch = (unsigned char) *cp;
+        if (ch == '%') {
+            if (cp[1] == '\0' || cp[2] == '\0' ||
+                !isxdigit((unsigned char) cp[1]) ||
+                !isxdigit((unsigned char) cp[2])) {
+                httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
+                return -1;
+            }
+            ch = (unsigned char) (hexit(cp[1]) * 16 + hexit(cp[2]));
+            cp += 2;
+        }
+        if (ch < 0x20 || ch == 0x7f || ch == '\\') {
             httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
             return -1;
         }
