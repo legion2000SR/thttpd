@@ -1763,36 +1763,48 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     socklen_t sz;
 
     if (!hc->initialized) {
-        hc->read_size = 0;
-        /* Most request headers fit in one page. Avoid an extra allocation and
-         * read syscall for ordinary browser requests. */
-        if (httpd_try_realloc_str(&hc->read_buf, &hc->read_size, 4096) < 0) {
-            syslog(LOG_WARNING, "out of memory allocating request buffer");
-            return GC_FAIL;
-        }
-        hc->maxdecodedurl = hc->maxorigfilename = hc->maxexpnfilename =
+        /* A partially allocated connection can be retried after ENOMEM.
+         * Initialise its pointers once, and never discard live allocations. */
+        if (!hc->read_buf) {
+            hc->read_size = 0;
+            hc->maxdecodedurl = hc->maxorigfilename = hc->maxexpnfilename =
                 hc->maxencodings = hc->maxpathinfo = hc->maxquery =
-                        hc->maxaccept = hc->maxaccepte = hc->maxreqhost =
-                                hc->maxhostdir = hc->maxremoteuser =
-                                        hc->maxresponse = 0;
+                hc->maxaccept = hc->maxaccepte = hc->maxreqhost =
+                hc->maxhostdir = hc->maxremoteuser = hc->maxresponse = 0;
 #ifdef TILDE_MAP_2
-        hc->maxaltdir = 0;
-#endif /* TILDE_MAP_2 */
-        httpd_realloc_str(&hc->decodedurl, &hc->maxdecodedurl, 1);
-        httpd_realloc_str(&hc->origfilename, &hc->maxorigfilename, 1);
-        httpd_realloc_str(&hc->expnfilename, &hc->maxexpnfilename, 0);
-        httpd_realloc_str(&hc->encodings, &hc->maxencodings, 0);
-        httpd_realloc_str(&hc->pathinfo, &hc->maxpathinfo, 0);
-        httpd_realloc_str(&hc->query, &hc->maxquery, 0);
-        httpd_realloc_str(&hc->accept, &hc->maxaccept, 0);
-        httpd_realloc_str(&hc->accepte, &hc->maxaccepte, 0);
-        httpd_realloc_str(&hc->reqhost, &hc->maxreqhost, 0);
-        httpd_realloc_str(&hc->hostdir, &hc->maxhostdir, 0);
-        httpd_realloc_str(&hc->remoteuser, &hc->maxremoteuser, 0);
-        httpd_realloc_str(&hc->response, &hc->maxresponse, 0);
+            hc->maxaltdir = 0;
+#endif
+        }
+        if (!hc->read_buf && httpd_try_realloc_str(&hc->read_buf, &hc->read_size, 4096) < 0)
+            return GC_FAIL;
+        if (!hc->decodedurl && httpd_try_realloc_str(&hc->decodedurl, &hc->maxdecodedurl, 1) < 0)
+            return GC_FAIL;
+        if (!hc->origfilename && httpd_try_realloc_str(&hc->origfilename, &hc->maxorigfilename, 1) < 0)
+            return GC_FAIL;
+        if (!hc->expnfilename && httpd_try_realloc_str(&hc->expnfilename, &hc->maxexpnfilename, 0) < 0)
+            return GC_FAIL;
+        if (!hc->encodings && httpd_try_realloc_str(&hc->encodings, &hc->maxencodings, 0) < 0)
+            return GC_FAIL;
+        if (!hc->pathinfo && httpd_try_realloc_str(&hc->pathinfo, &hc->maxpathinfo, 0) < 0)
+            return GC_FAIL;
+        if (!hc->query && httpd_try_realloc_str(&hc->query, &hc->maxquery, 0) < 0)
+            return GC_FAIL;
+        if (!hc->accept && httpd_try_realloc_str(&hc->accept, &hc->maxaccept, 0) < 0)
+            return GC_FAIL;
+        if (!hc->accepte && httpd_try_realloc_str(&hc->accepte, &hc->maxaccepte, 0) < 0)
+            return GC_FAIL;
+        if (!hc->reqhost && httpd_try_realloc_str(&hc->reqhost, &hc->maxreqhost, 0) < 0)
+            return GC_FAIL;
+        if (!hc->hostdir && httpd_try_realloc_str(&hc->hostdir, &hc->maxhostdir, 0) < 0)
+            return GC_FAIL;
+        if (!hc->remoteuser && httpd_try_realloc_str(&hc->remoteuser, &hc->maxremoteuser, 0) < 0)
+            return GC_FAIL;
+        if (!hc->response && httpd_try_realloc_str(&hc->response, &hc->maxresponse, 0) < 0)
+            return GC_FAIL;
 #ifdef TILDE_MAP_2
-        httpd_realloc_str( &hc->altdir, &hc->maxaltdir, 0 );
-#endif /* TILDE_MAP_2 */
+        if (!hc->altdir && httpd_try_realloc_str(&hc->altdir, &hc->maxaltdir, 0) < 0)
+            return GC_FAIL;
+#endif
         hc->initialized = 1;
     }
 
