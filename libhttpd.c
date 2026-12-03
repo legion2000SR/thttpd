@@ -2287,7 +2287,7 @@ int httpd_parse_request(httpd_conn* hc) {
                 size_t addlen;
                 size_t separator = oldlen ? 2 : 0;
                 cp = &buf[encoding ? 16 : 7];
-                cp += strspn(cp, " \\t");
+                cp += strspn(cp, " \t");
                 addlen = strlen(cp);
                 /* Bound both individual and accumulated values. */
                 if (oldlen > 5000 || addlen > 5000 ||
