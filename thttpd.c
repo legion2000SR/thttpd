@@ -1672,22 +1672,22 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "cgilimit") == 0) {
                 value_required(name, value);
                 cgi_limit = atoi(value);
-            } else if (strcasecmp(name, "cgi_max_upload_bytes") == 0) {
+            } else if (strcasecmp(name, "cgi_max_upload_mb") == 0) {
                 unsigned long long parsed;
                 char* end;
                 value_required(name, value);
                 if (*value == '-' || *value == '+') {
-                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\n", value);
+                    fprintf(stderr, "invalid cgi_max_upload_mb: %s\n", value);
                     exit(1);
                 }
                 errno = 0;
                 parsed = strtoull(value, &end, 10);
                 if (errno == ERANGE || end == value || *end != '\0' ||
-                    parsed == 0 || parsed > (size_t)-1) {
-                    fprintf(stderr, "invalid cgi_max_upload_bytes: %s\n", value);
+                    parsed == 0 || parsed > (size_t)-1 / (1024U * 1024U)) {
+                    fprintf(stderr, "invalid cgi_max_upload_mb: %s\n", value);
                     exit(1);
                 }
-                cgi_max_upload_bytes = (size_t) parsed;
+                cgi_max_upload_bytes = (size_t) parsed * (1024U * 1024U);
             } else if (strcasecmp(name, "urlpat") == 0) {
                 value_required(name, value);
                 url_pattern = e_strdup(value);
