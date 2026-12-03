@@ -2365,12 +2365,20 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
         sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
                    MIN(c->end_byte_index - c->next_byte_index, max_bytes));
     } else {
+#ifdef __linux__
+        /* Keep the body untouched so the next writable event can sendfile it. */
+        if (hc->sb.st_size >= 65536 && c->end_byte_index > c->next_byte_index) {
+            sz = write(hc->conn_fd, hc->response, hc->responselen);
+        } else
+#endif
+        {
         struct iovec iv[2];
         iv[0].iov_base = hc->response;
         iv[0].iov_len = hc->responselen;
         iv[1].iov_base = &(hc->file_address[c->next_byte_index]);
         iv[1].iov_len = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
         sz = writev(hc->conn_fd, iv, 2);
+        }
     }
 
     if (sz < 0 && errno == EINTR)
