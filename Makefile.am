@@ -26,6 +26,12 @@
 
 ACLOCAL_AMFLAGS = -I m4
 
+# Harden release binaries against code injection and memory corruption.
+# Override CFLAGS/LDFLAGS for sanitizer builds as appropriate.
+AM_CPPFLAGS = -D_FORTIFY_SOURCE=2
+AM_CFLAGS = -fstack-protector-strong -fPIE -fno-strict-overflow
+AM_LDFLAGS = -pie -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack
+
 DIST_SUBDIRS = cgi-src extras
 SUBDIRS = cgi-src extras
 

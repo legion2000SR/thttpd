@@ -1,3 +1,27 @@
+2026-12-04  CGI executable descriptor isolation
+  - Close inherited file descriptors above stderr before CGI execve.
+  - Set CGI core dump limit to zero when local CGI hardening is enabled.
+  - Keep PHP-FPM bridge handling separate from CGI exec descriptor cleanup.
+  - Seccomp, parser fuzzing and comprehensive path-race review remain pending.
+
+2026-12-04  Worker process memory exposure hardening
+  - Disable core dumps and Linux dumpability after privilege drop.
+  - Reduce same-UID process inspection and accidental memory disclosure.
+  - Apply before prefork so HTTP workers inherit these restrictions.
+  - Debuggers and core-dump-based diagnostics require a separate debug build.
+
+2026-12-04  Exploit mitigation build hardening
+  - Enable stack canaries, position-independent executables, full RELRO,
+    immediate symbol binding, non-executable stack and fortified libc calls.
+  - Retain request bounds, filesystem validation and privilege separation.
+  - These mitigations raise the cost of code execution; they do not replace
+    vulnerability fixes or operating-system sandboxing.
+
+2026-12-04  Request buffer footprint experiment
+  - Restore 1 KiB request-header buffer growth on the performance branch.
+  - Compare against the 4 KiB growth implementation with paired benchmarks.
+  - Keep the configured maximum header limit unchanged.
+
 2026-12-04  Revert sendfile threshold experiment
   - Restore the 64 KiB Linux sendfile threshold after paired benchmarks
     showed no consistent benefit from lowering it to 16 KiB.

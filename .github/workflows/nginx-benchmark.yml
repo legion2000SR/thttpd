@@ -1,4 +1,4 @@
-name: Comparative nginx benchmark
+name: Comparative nginx and Apache benchmark
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin nginx python3
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin nginx apache2 python3
       - name: Build thttpd
         run: autoreconf -fiv && bash ./configure && make -j2
       - name: Build unchanged baseline
@@ -45,7 +45,7 @@ jobs:
           python3 tests/benchmark_nginx.py --requests 100 --rounds 3 --payload-size 1048576 --concurrency 1 10 30 | tee benchmark-1m.json
       - uses: actions/upload-artifact@v4
         with:
-          name: nginx-comparison
+          name: nginx-apache-comparison
           path: |
             benchmark-4k.json
             benchmark-64k.json

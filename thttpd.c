@@ -36,6 +36,7 @@
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
 #ifdef __linux__
@@ -1122,6 +1123,20 @@ int main(int argc, char** argv) {
         perror("PR_SET_NO_NEW_PRIVS");
         exit(1);
     }
+    /* Do not allow a compromised worker to expose process memory through
+     * core dumps or ordinary same-UID ptrace/proc inspection.  Apply this
+     * before forking so all HTTP workers inherit the restriction. */
+    {
+        struct rlimit core_limit = { 0, 0 };
+        if (setrlimit(RLIMIT_CORE, &core_limit) != 0) {
+            perror("setrlimit(RLIMIT_CORE)");
+            exit(1);
+        }
+        if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+            perror("PR_SET_DUMPABLE");
+            exit(1);
+        }
+    }
 #endif
 
     /* Shared DDoS accounting was initialized before chroot and is inherited. */
@@ -2107,7 +2122,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
      * Level-triggered listeners will be reported again while pending. */
     int accepted = 0;
     for (;;) {
-        if (accepted >= 64)
+        if (accepted >= 16)
             return 0;
         /* Is there room in the connection table? */
         if (num_connects >= max_connects
@@ -2207,10 +2222,9 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
     if (hc->read_idx >= hc->read_size) {
-        /* Grow request headers in page-sized chunks to avoid repeated
-         * reallocations for larger ordinary HTTP headers.  The existing
-         * header_limit remains an absolute upper bound. */
-        size_t target = hc->read_size + 4096;
+        /* Most requests have small headers.  Avoid allocating a full page
+         * per connection while preserving the existing header size limit. */
+        size_t target = hc->read_size + 1000;
         if (target > header_limit)
             target = header_limit;
         if (httpd_try_realloc_str(&hc->read_buf, &hc->read_size, target) < 0) {
