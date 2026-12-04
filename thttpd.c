@@ -2350,7 +2350,7 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
      */
 #ifdef __linux__
     if (hc->responselen == 0 && hc->sendfile_fd == -1 &&
-        hc->sb.st_size >= 16384 && c->next_byte_index < c->end_byte_index) {
+        hc->sb.st_size >= 65536 && c->next_byte_index < c->end_byte_index) {
         int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             struct stat st;
@@ -2393,7 +2393,7 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     } else {
 #ifdef __linux__
         /* Keep the body untouched so the next writable event can sendfile it. */
-        if (hc->sb.st_size >= 16384 && c->end_byte_index > c->next_byte_index) {
+        if (hc->sb.st_size >= 65536 && c->end_byte_index > c->next_byte_index) {
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else
 #endif
