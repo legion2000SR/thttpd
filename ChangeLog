@@ -1,3 +1,9 @@
+2026-12-04  CGI executable descriptor isolation
+  - Close inherited file descriptors above stderr before CGI execve.
+  - Set CGI core dump limit to zero when local CGI hardening is enabled.
+  - Keep PHP-FPM bridge handling separate from CGI exec descriptor cleanup.
+  - Seccomp, parser fuzzing and comprehensive path-race review remain pending.
+
 2026-12-04  Worker process memory exposure hardening
   - Disable core dumps and Linux dumpability after privilege drop.
   - Reduce same-UID process inspection and accidental memory disclosure.
