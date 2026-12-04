@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'tests/benchmark_nginx.py'
+      - 'tests/benchmark_baseline.py'
       - 'thttpd.c'
       - 'fdwatch.c'
       - 'fdwatch.h'
@@ -19,10 +20,23 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin nginx python3
       - name: Build thttpd
         run: autoreconf -fiv && bash ./configure && make -j2
+      - name: Build unchanged baseline
+        run: |
+          git worktree add /tmp/thttpd-baseline 7c6385b65d5c825404c101a18cf22e41b22b44ab
+          cd /tmp/thttpd-baseline
+          autoreconf -fiv && ./configure && make -j2
+      - name: Compare baseline and optimized thttpd on same runner
+        run: |
+          set -o pipefail
+          python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 1000 --rounds 5 --payload-size 4096 --concurrency 1 10 30 100 500 | tee paired-4k.txt
+          python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 300 --rounds 5 --payload-size 65536 --concurrency 1 10 30 100 | tee paired-64k.txt
+          python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 100 --rounds 5 --payload-size 1048576 --concurrency 1 10 30 | tee paired-1m.txt
       - name: Compare static HTTP performance
         run: |
           set -o pipefail
@@ -36,3 +50,6 @@ jobs:
             benchmark-4k.json
             benchmark-64k.json
             benchmark-1m.json
+            paired-4k.txt
+            paired-64k.txt
+            paired-1m.txt

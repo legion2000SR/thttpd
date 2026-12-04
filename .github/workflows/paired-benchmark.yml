@@ -1,0 +1,47 @@
+name: Paired thttpd performance regression
+
+on:
+  push:
+    paths:
+      - 'thttpd.c'
+      - 'tests/benchmark_baseline.py'
+      - '.github/workflows/paired-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3
+      - name: Build baseline and candidate
+        run: |
+          set -euo pipefail
+          git worktree add /tmp/thttpd-baseline f41a7712fd8fe61c11fccb518695c638cc1a0147
+          (cd /tmp/thttpd-baseline && autoreconf -fiv && ./configure && make -j2)
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Paired 4 KB benchmark
+        run: python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 1000 --rounds 5 --payload-size 4096 --concurrency 1 10 30 100 500 | tee paired-4k.txt
+      - name: Paired 16 KB benchmark
+        run: python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 600 --rounds 5 --payload-size 16384 --concurrency 1 10 30 100 500 | tee paired-16k.txt
+      - name: Paired 64 KB benchmark
+        run: python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 300 --rounds 5 --payload-size 65536 --concurrency 1 10 30 100 | tee paired-64k.txt
+      - name: Paired 1 MB benchmark
+        run: python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 100 --rounds 5 --payload-size 1048576 --concurrency 1 10 30 | tee paired-1m.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-thttpd-comparison
+          path: |
+            paired-4k.txt
+            paired-16k.txt
+            paired-64k.txt
+            paired-1m.txt

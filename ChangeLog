@@ -1,9 +1,20 @@
+2026-12-04  Revert sendfile threshold experiment
+  - Restore the 64 KiB Linux sendfile threshold after paired benchmarks
+    showed no consistent benefit from lowering it to 16 KiB.
+  - Preserve existing file-transfer behaviour while investigating overhead.
+
 thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
 =================================================================
 
 Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
+
+2026-12-03  Event-loop fairness under connection churn
+  - Process already-ready client sockets after accepting new connections.
+  - Bound each listener's accept batch to 64 per event-loop iteration.
+  - Prevent a continuously readable listener from starving existing clients.
+  - Benchmark and regression validation required before merging.
 
 2026-12-03  Remove obsolete auxiliary components and archived README notes
   - Remove the legacy phf CGI attack trap and its Automake target.
