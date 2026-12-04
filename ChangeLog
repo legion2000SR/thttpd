@@ -1,3 +1,10 @@
+2026-12-04  Exploit mitigation build hardening
+  - Enable stack canaries, position-independent executables, full RELRO,
+    immediate symbol binding, non-executable stack and fortified libc calls.
+  - Retain request bounds, filesystem validation and privilege separation.
+  - These mitigations raise the cost of code execution; they do not replace
+    vulnerability fixes or operating-system sandboxing.
+
 2026-12-04  Request buffer footprint experiment
   - Restore 1 KiB request-header buffer growth on the performance branch.
   - Compare against the 4 KiB growth implementation with paired benchmarks.
