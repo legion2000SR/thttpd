@@ -1,3 +1,9 @@
+2026-12-04  Worker process memory exposure hardening
+  - Disable core dumps and Linux dumpability after privilege drop.
+  - Reduce same-UID process inspection and accidental memory disclosure.
+  - Apply before prefork so HTTP workers inherit these restrictions.
+  - Debuggers and core-dump-based diagnostics require a separate debug build.
+
 2026-12-04  Exploit mitigation build hardening
   - Enable stack canaries, position-independent executables, full RELRO,
     immediate symbol binding, non-executable stack and fortified libc calls.
