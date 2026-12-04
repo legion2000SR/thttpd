@@ -54,6 +54,7 @@ def get(port, expected_size):
 
 
 def benchmark(port, requests, concurrency, expected_size):
+    print(f"  concurrency={concurrency}, requests={requests}", flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
         list(pool.map(lambda _: get(port, expected_size), range(min(25, requests))))
         start = time.perf_counter()
@@ -143,16 +144,29 @@ def main():
                       f'ErrorLog "{prefix}/logs/error.log"\n'
                       'LogLevel warn\n'
                       'KeepAlive Off\n'
+                      'ThreadsPerChild 64\n'
+                      'ServerLimit 16\n'
+                      'MaxRequestWorkers 1024\n'
+                      'ListenBacklog 1024\n'
                       f'DocumentRoot "{www}"\n'
                       f'<Directory "{www}">\nRequire all granted\n</Directory>\n'
                   )
                   command = ["apache2", "-f", str(config), "-DFOREGROUND"]
+              print(f"Benchmarking {name}: payload={args.payload_size}, round={round_index + 1}", flush=True)
               proc = run_process(command, port)
               try:
                   results.setdefault(name, {"rounds": []})["rounds"].append({
                       "rss_kb_main_process": rss_kb(proc.pid),
                       "runs": [benchmark(port, args.requests, n, args.payload_size) for n in args.concurrency],
                   })
+              except Exception as exc:
+                  print(f"BENCHMARK FAILURE server={name} port={port} "
+                        f"payload={args.payload_size} round={round_index + 1}: {exc}", flush=True)
+                  if name == "apache":
+                      error_log = root / "apache" / "logs" / "error.log"
+                      if error_log.exists():
+                          print(error_log.read_text(errors="replace")[-12000:], flush=True)
+                  raise
               finally:
                   proc.terminate()
                   try:
