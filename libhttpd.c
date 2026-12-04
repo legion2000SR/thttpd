@@ -64,6 +64,7 @@
 #endif
 #if defined(__linux__)
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #endif
 
 #ifdef HAVE_OSRELDATE_H
@@ -3680,18 +3681,29 @@ static void cgi_child(httpd_conn* hc) {
         _exit(php_fpm_bridge(envp, binary, body_len) == 0 ? 0 : 1);
     }
 #endif
-    /* Do not leak inherited listener, logging, or request descriptors into
-     * an executable CGI program.  Standard streams have already been set up.
-     * Keep this after PHP-FPM handling, which may need its own descriptors. */
+    /* Close every inherited descriptor before executing a CGI binary.
+     * Linux close_range covers even descriptors above the soft RLIMIT_NOFILE
+     * (which may have been lowered since they were opened).  If unsupported,
+     * use a bounded portable fallback and fail closed when completeness
+     * cannot be guaranteed.  PHP-FPM is handled before this block. */
     {
-        struct rlimit fd_limit;
-        rlim_t fd, end = 1024;
-        if (getrlimit(RLIMIT_NOFILE, &fd_limit) == 0) {
-            end = fd_limit.rlim_cur;
-            if (end == RLIM_INFINITY || end > 65536) end = 65536;
+        int closed_all = 0;
+#if defined(__linux__) && defined(SYS_close_range)
+        if (syscall(SYS_close_range, 3U, ~0U, 0U) == 0)
+            closed_all = 1;
+#endif
+        if (!closed_all) {
+            struct rlimit fd_limit;
+            rlim_t fd;
+            if (getrlimit(RLIMIT_NOFILE, &fd_limit) != 0 ||
+                fd_limit.rlim_max == RLIM_INFINITY ||
+                fd_limit.rlim_max > 1048576) {
+                syslog(LOG_ERR, "cannot safely isolate CGI descriptors");
+                _exit(1);
+            }
+            for (fd = 3; fd < fd_limit.rlim_max; ++fd)
+                (void) close((int)fd);
         }
-        for (fd = 3; fd < end; ++fd)
-            (void) close((int)fd);
     }
     /* Run the program. */
     (void) execve(binary, argp, envp);
