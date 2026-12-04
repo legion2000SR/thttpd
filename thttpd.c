@@ -2207,7 +2207,10 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
     if (hc->read_idx >= hc->read_size) {
-        size_t target = hc->read_size + 1000;
+        /* Grow request headers in page-sized chunks to avoid repeated
+         * reallocations for larger ordinary HTTP headers.  The existing
+         * header_limit remains an absolute upper bound. */
+        size_t target = hc->read_size + 4096;
         if (target > header_limit)
             target = header_limit;
         if (httpd_try_realloc_str(&hc->read_buf, &hc->read_size, target) < 0) {
