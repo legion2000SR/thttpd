@@ -109,9 +109,9 @@ def main():
               port = free_port()
               config = root / f"{name}.conf"
               config.write_text(
-                  f"port={port}\\nprotocol=ipv4\\nhost=127.0.0.1\\ndir={www}\\n"
-                  "user=nobody\\nchroot=0\\nworkers=1\\nphp_enabled=0\\n"
-                  "ddos_enabled=0\\nvhost=0\\n"
+                  f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
+                  "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
+                  "ddos_enabled=0\nvhost=0\n"
               )
               binary = SERVER if name == "candidate" else args.baseline.resolve()
               command = [str(binary), "-C", str(config), "-D"]
