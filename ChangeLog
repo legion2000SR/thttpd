@@ -1,3 +1,8 @@
+2026-12-04  Revert sendfile threshold experiment
+  - Restore the 64 KiB Linux sendfile threshold after paired benchmarks
+    showed no consistent benefit from lowering it to 16 KiB.
+  - Preserve existing file-transfer behaviour while investigating overhead.
+
 thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
 =================================================================
 
