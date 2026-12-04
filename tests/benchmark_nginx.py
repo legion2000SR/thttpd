@@ -136,9 +136,11 @@ def main():
                       f'ServerRoot "{prefix}"\n'
                       f'Listen 127.0.0.1:{port}\n'
                       'ServerName localhost\n'
+                      'ServerTokens Prod\n'
                       'LoadModule mpm_event_module /usr/lib/apache2/modules/mod_mpm_event.so\n'
                       'LoadModule authz_core_module /usr/lib/apache2/modules/mod_authz_core.so\n'
                       'LoadModule mime_module /usr/lib/apache2/modules/mod_mime.so\n'
+                      'LoadModule dir_module /usr/lib/apache2/modules/mod_dir.so\n'
                       'User nobody\nGroup nogroup\n'
                       f'PidFile "{prefix}/httpd.pid"\n'
                       f'ErrorLog "{prefix}/logs/error.log"\n'
@@ -153,7 +155,17 @@ def main():
                   )
                   command = ["apache2", "-f", str(config), "-DFOREGROUND"]
               print(f"Benchmarking {name}: payload={args.payload_size}, round={round_index + 1}", flush=True)
-              proc = run_process(command, port)
+              try:
+                  proc = run_process(command, port)
+              except Exception:
+                  if name == "apache":
+                      error_log = root / "apache" / "logs" / "error.log"
+                      if error_log.exists():
+                          print("Apache startup error log:", error_log.read_text(errors="replace")[-12000:], flush=True)
+                      check = subprocess.run(["apache2", "-t", "-f", str(config)],
+                                             capture_output=True, text=True)
+                      print("Apache configtest:", check.stdout, check.stderr, flush=True)
+                  raise
               try:
                   results.setdefault(name, {"rounds": []})["rounds"].append({
                       "rss_kb_main_process": rss_kb(proc.pid),
