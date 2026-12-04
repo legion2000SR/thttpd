@@ -2107,7 +2107,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
      * Level-triggered listeners will be reported again while pending. */
     int accepted = 0;
     for (;;) {
-        if (accepted >= 64)
+        if (accepted >= 16)
             return 0;
         /* Is there room in the connection table? */
         if (num_connects >= max_connects
