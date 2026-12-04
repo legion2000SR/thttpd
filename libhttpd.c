@@ -3476,6 +3476,10 @@ static void cgi_child(httpd_conn* hc) {
         lim.rlim_max = (rlim_t) (amount); \
         if (setrlimit((resource), &lim) != 0) _exit(126); \
     } while (0)
+#if defined(RLIMIT_CORE)
+        /* Never write CGI/PHP process memory to a core dump. */
+        CGI_SET_LIMIT(RLIMIT_CORE, 0);
+#endif
 #if defined(RLIMIT_CPU)
         CGI_SET_LIMIT(RLIMIT_CPU, LOCAL_CGI_CPU_SECONDS);
 #endif
@@ -3676,6 +3680,19 @@ static void cgi_child(httpd_conn* hc) {
         _exit(php_fpm_bridge(envp, binary, body_len) == 0 ? 0 : 1);
     }
 #endif
+    /* Do not leak inherited listener, logging, or request descriptors into
+     * an executable CGI program.  Standard streams have already been set up.
+     * Keep this after PHP-FPM handling, which may need its own descriptors. */
+    {
+        struct rlimit fd_limit;
+        rlim_t fd, end = 1024;
+        if (getrlimit(RLIMIT_NOFILE, &fd_limit) == 0) {
+            end = fd_limit.rlim_cur;
+            if (end == RLIM_INFINITY || end > 65536) end = 65536;
+        }
+        for (fd = 3; fd < end; ++fd)
+            (void) close((int)fd);
+    }
     /* Run the program. */
     (void) execve(binary, argp, envp);
 
