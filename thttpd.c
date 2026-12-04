@@ -36,6 +36,7 @@
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
 #ifdef __linux__
@@ -1121,6 +1122,20 @@ int main(int argc, char** argv) {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
         perror("PR_SET_NO_NEW_PRIVS");
         exit(1);
+    }
+    /* Do not allow a compromised worker to expose process memory through
+     * core dumps or ordinary same-UID ptrace/proc inspection.  Apply this
+     * before forking so all HTTP workers inherit the restriction. */
+    {
+        struct rlimit core_limit = { 0, 0 };
+        if (setrlimit(RLIMIT_CORE, &core_limit) != 0) {
+            perror("setrlimit(RLIMIT_CORE)");
+            exit(1);
+        }
+        if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+            perror("PR_SET_DUMPABLE");
+            exit(1);
+        }
     }
 #endif
 
