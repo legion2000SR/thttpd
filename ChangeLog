@@ -1,3 +1,8 @@
+2026-12-04  Request buffer footprint experiment
+  - Restore 1 KiB request-header buffer growth on the performance branch.
+  - Compare against the 4 KiB growth implementation with paired benchmarks.
+  - Keep the configured maximum header limit unchanged.
+
 2026-12-04  Revert sendfile threshold experiment
   - Restore the 64 KiB Linux sendfile threshold after paired benchmarks
     showed no consistent benefit from lowering it to 16 KiB.
