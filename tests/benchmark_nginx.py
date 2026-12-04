@@ -140,6 +140,7 @@ def main():
                       'LoadModule mpm_event_module /usr/lib/apache2/modules/mod_mpm_event.so\n'
                       'LoadModule authz_core_module /usr/lib/apache2/modules/mod_authz_core.so\n'
                       'LoadModule mime_module /usr/lib/apache2/modules/mod_mime.so\n'
+                      'TypesConfig /etc/mime.types\n'
                       'LoadModule dir_module /usr/lib/apache2/modules/mod_dir.so\n'
                       'User nobody\nGroup nogroup\n'
                       f'PidFile "{prefix}/httpd.pid"\n'
