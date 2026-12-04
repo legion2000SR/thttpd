@@ -24,13 +24,15 @@ jobs:
       - name: Build baseline and candidate
         run: |
           set -euo pipefail
-          git worktree add /tmp/thttpd-baseline 7c6385b65d5c825404c101a18cf22e41b22b44ab
+          git worktree add /tmp/thttpd-baseline 317f35bc00e454038bdd32dcf711f4a7263b35e3
           (cd /tmp/thttpd-baseline && autoreconf -fiv && ./configure && make -j2)
           autoreconf -fiv
           ./configure
           make -j2
       - name: Paired 4 KB benchmark
         run: python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 1000 --rounds 5 --payload-size 4096 --concurrency 1 10 30 100 500 | tee paired-4k.txt
+      - name: Paired 16 KB benchmark
+        run: python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 600 --rounds 5 --payload-size 16384 --concurrency 1 10 30 100 500 | tee paired-16k.txt
       - name: Paired 64 KB benchmark
         run: python3 tests/benchmark_baseline.py --baseline /tmp/thttpd-baseline/thttpd --requests 300 --rounds 5 --payload-size 65536 --concurrency 1 10 30 100 | tee paired-64k.txt
       - name: Paired 1 MB benchmark
@@ -40,5 +42,6 @@ jobs:
           name: paired-thttpd-comparison
           path: |
             paired-4k.txt
+            paired-16k.txt
             paired-64k.txt
             paired-1m.txt
