@@ -137,7 +137,6 @@ def main():
                       'ServerName localhost\n'
                       'LoadModule mpm_event_module /usr/lib/apache2/modules/mod_mpm_event.so\n'
                       'LoadModule authz_core_module /usr/lib/apache2/modules/mod_authz_core.so\n'
-                      'LoadModule unixd_module /usr/lib/apache2/modules/mod_unixd.so\n'
                       'LoadModule mime_module /usr/lib/apache2/modules/mod_mime.so\n'
                       'User nobody\nGroup nogroup\n'
                       f'PidFile "{prefix}/httpd.pid"\n'
