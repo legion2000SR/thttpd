@@ -2224,7 +2224,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     if (hc->read_idx >= hc->read_size) {
         /* Most requests have small headers.  Avoid allocating a full page
          * per connection while preserving the existing header size limit. */
-        size_t target = hc->read_size + 1000;
+        size_t target = hc->read_size + 4096;
         if (target > header_limit)
             target = header_limit;
         if (httpd_try_realloc_str(&hc->read_buf, &hc->read_size, target) < 0) {
@@ -2332,6 +2332,27 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
+#ifdef __linux__
+    /* Validate the file before registering socket write readiness. */
+    if (hc->responselen == 0 && hc->sendfile_fd == -1 &&
+        hc->sb.st_size >= 65536 && c->next_byte_index < c->end_byte_index) {
+        int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                st.st_dev == hc->sb.st_dev && st.st_ino == hc->sb.st_ino &&
+                st.st_size == hc->sb.st_size && st.st_mtime == hc->sb.st_mtime &&
+                st.st_ctime == hc->sb.st_ctime)
+                hc->sendfile_fd = fd;
+            else {
+                (void) close(fd);
+                hc->sendfile_fd = -2;
+            }
+        } else
+            hc->sendfile_fd = -2;
+    }
+#endif
+
     /* Cool, we have a valid connection and a file to send to it. */
     c->conn_state = CNST_SENDING;
     c->started_at = tvP->tv_sec;
@@ -2366,23 +2387,6 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
      * inode and size that were authorised and mapped for this request.
      */
 #ifdef __linux__
-    if (hc->responselen == 0 && hc->sendfile_fd == -1 &&
-        hc->sb.st_size >= 65536 && c->next_byte_index < c->end_byte_index) {
-        int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd >= 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                st.st_dev == hc->sb.st_dev && st.st_ino == hc->sb.st_ino &&
-                st.st_size == hc->sb.st_size && st.st_mtime == hc->sb.st_mtime &&
-                st.st_ctime == hc->sb.st_ctime)
-                hc->sendfile_fd = fd;
-            else {
-                (void) close(fd);
-                hc->sendfile_fd = -2;
-            }
-        } else
-            hc->sendfile_fd = -2;
-    }
     if (hc->responselen == 0 && hc->sendfile_fd >= 0) {
         off_t offset = c->next_byte_index;
         size_t count = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
