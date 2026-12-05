@@ -24,7 +24,7 @@ jobs:
       - name: Build baseline and candidate
         run: |
           set -euo pipefail
-          git worktree add /tmp/thttpd-baseline f41a7712fd8fe61c11fccb518695c638cc1a0147
+          git worktree add /tmp/thttpd-baseline 3076428fcd4feaa937e3aafb960c994e3c3c4544
           (cd /tmp/thttpd-baseline && autoreconf -fiv && ./configure && make -j2)
           autoreconf -fiv
           ./configure
