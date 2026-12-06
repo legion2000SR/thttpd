@@ -90,14 +90,14 @@ class HTTPRegression(unittest.TestCase):
         for index, mtime in enumerate((stamp, stamp - 7200, stamp)):
             filename = f'date-{index}.txt'
             target = self.root / filename
-            target.write_text('DATE_OK\\n')
+            target.write_text('DATE_OK\n')
             target.chmod(0o644)
             os.utime(target, (mtime, mtime))
             response = self.request(
-                f'GET /{filename} HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n'.encode())
-            headers = response.split(b'\\r\\n\\r\\n', 1)[0]
+                f'GET /{filename} HTTP/1.1\r\nHost: localhost\r\n\r\n'.encode())
+            headers = response.split(b'\r\n\r\n', 1)[0]
             self.assertIn(('Last-Modified: ' + formatdate(mtime, usegmt=True)).encode(), headers)
-            now = [line[6:] for line in headers.split(b'\\r\\n') if line.startswith(b'Date: ')]
+            now = [line[6:] for line in headers.split(b'\r\n') if line.startswith(b'Date: ')]
             self.assertEqual(len(now), 1)
             when = parsedate_to_datetime(now[0].decode())
             self.assertLess(abs((when - datetime.datetime.now(datetime.timezone.utc)).total_seconds()), 10)
