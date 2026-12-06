@@ -130,6 +130,25 @@ class HTTPRegression(unittest.TestCase):
         self.assertIn(b'HTTP/1.1 200', head)
         self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
 
+    def test_large_corked_sendfile_and_range(self):
+        data = bytes(range(256)) * 4096
+        target = self.root / 'corked.bin'
+        target.write_bytes(data)
+        target.chmod(0o644)
+
+        for header, expected in (
+            (b'', data),
+            (b'Range: bytes=100-8191\r\n', data[100:8192]),
+            (b'', data),
+        ):
+            raw = self.request(b'GET /corked.bin HTTP/1.1\r\n'
+                               b'Host: localhost\r\n' + header + b'\r\n')
+            head, marker, body = raw.partition(b'\r\n\r\n')
+            self.assertTrue(marker)
+            self.assertEqual(body, expected)
+            self.assertIn(b'206' if header else b'200',
+                          head.split(b'\r\n', 1)[0])
+
     def test_etag_conditional_get(self):
         first = self.request(b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         import re
