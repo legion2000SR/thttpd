@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'thttpd.c'
+      - 'libhttpd.c'
       - 'tests/benchmark_baseline.py'
       - '.github/workflows/paired-benchmark.yml'
   workflow_dispatch:
@@ -24,7 +25,13 @@ jobs:
       - name: Build baseline and candidate
         run: |
           set -euo pipefail
-          git worktree add /tmp/thttpd-baseline f65e2b9172825dc5011af1ee80068a06129ee9da
+          # Compare the candidate with the current branch target, not a stale SHA.
+          if [[ "$GITHUB_REF_NAME" == "master" ]]; then
+            base_ref="${GITHUB_SHA}^1"
+          else
+            base_ref="origin/master"
+          fi
+          git worktree add /tmp/thttpd-baseline "$base_ref"
           (cd /tmp/thttpd-baseline && autoreconf -fiv && ./configure && make -j2)
           autoreconf -fiv
           ./configure
