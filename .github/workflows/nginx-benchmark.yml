@@ -6,6 +6,7 @@ on:
       - 'tests/benchmark_nginx.py'
       - 'tests/benchmark_baseline.py'
       - 'thttpd.c'
+      - 'libhttpd.c'
       - 'fdwatch.c'
       - 'fdwatch.h'
       - '.github/workflows/nginx-benchmark.yml'
@@ -28,7 +29,13 @@ jobs:
         run: autoreconf -fiv && bash ./configure && make -j2
       - name: Build unchanged baseline
         run: |
-          git worktree add /tmp/thttpd-baseline 7c6385b65d5c825404c101a18cf22e41b22b44ab
+          # Compare the candidate with the current branch target, not a stale SHA.
+          if [[ "$GITHUB_REF_NAME" == "master" ]]; then
+            base_ref="${GITHUB_SHA}^1"
+          else
+            base_ref="origin/master"
+          fi
+          git worktree add /tmp/thttpd-baseline "$base_ref"
           cd /tmp/thttpd-baseline
           autoreconf -fiv && ./configure && make -j2
       - name: Compare baseline and optimized thttpd on same runner
