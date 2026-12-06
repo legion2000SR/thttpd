@@ -603,6 +603,7 @@ static void format_http_date(char* out, size_t outlen, time_t when, unsigned slo
     static struct {
         time_t when;
         char value[40];
+        size_t length;
         int valid;
     } cached[3];
     static const char fmt[] = "%a, %d %b %Y %H:%M:%S GMT";
@@ -617,10 +618,18 @@ static void format_http_date(char* out, size_t outlen, time_t when, unsigned slo
             /* Keep the response well-formed on platforms with narrow time_t. */
             (void) strcpy(cached[slot].value, "Thu, 01 Jan 1970 00:00:00 GMT");
         }
+        cached[slot].length = strlen(cached[slot].value);
         cached[slot].when = when;
         cached[slot].valid = 1;
     }
-    (void) snprintf(out, outlen, "%s", cached[slot].value);
+    /* Copy a bounded, already formatted string without another formatter. */
+    {
+        size_t n = cached[slot].length;
+        if (n >= outlen)
+            n = outlen - 1;
+        memcpy(out, cached[slot].value, n);
+        out[n] = '\0';
+    }
 }
 
 static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
