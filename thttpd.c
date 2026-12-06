@@ -2301,11 +2301,14 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
-    /* Disable Nagle after request dispatch, so CGI children do not
-     ** inherit the setting before their sockets are established.
-     */
+    /* For a full large static transfer, permit TCP to coalesce the short
+     * header with the immediately following body. CGI, ranges, error
+     * responses and all smaller files retain the existing no-delay mode.
+     * The socket starts with TCP_NODELAY on in handle_newconnect(). */
     {
-        int on = 1;
+        int on = !(hc->file_address != (char*) 0 &&
+                   hc->method == METHOD_GET && !hc->got_range &&
+                   hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD);
         (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
                           (char*) &on, sizeof(on));
     }
