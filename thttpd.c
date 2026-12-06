@@ -2333,9 +2333,10 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     }
 
 #ifdef __linux__
-    /* Validate the file before registering socket write readiness. */
-    if (hc->responselen == 0 && hc->sendfile_fd == -1 &&
-        hc->sb.st_size >= 65536 && c->next_byte_index < c->end_byte_index) {
+    /* Headers are still pending here; validate the file now so that
+     * sendfile can take over as soon as the response headers are sent. */
+    if (hc->sendfile_fd == -1 && hc->sb.st_size >= 65536 &&
+        c->next_byte_index < c->end_byte_index) {
         int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             struct stat st;
