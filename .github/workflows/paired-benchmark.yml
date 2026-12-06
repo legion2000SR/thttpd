@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'thttpd.c'
+      - 'libhttpd.c'
       - 'tests/benchmark_baseline.py'
       - '.github/workflows/paired-benchmark.yml'
   workflow_dispatch:
