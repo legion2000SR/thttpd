@@ -605,6 +605,24 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
     char buf[1000];
     int partial_content;
     int s100;
+    int cacheable = 0;
+    /* A single hot-file entry avoids rebuilding identical static headers on
+     * every request. All file authorization, MIME selection and mmap checks
+     * still run normally before this function is called. This cache never
+     * stores response bodies, and never serves headers past their Date second.
+     * Workers are single-threaded and have separate address spaces. */
+    static struct {
+        dev_t dev;
+        ino_t ino;
+        off_t size;
+        time_t mtime, ctime, date;
+        char type[128];
+        char charset[96];
+        char protocol[24];
+        char bytes[2048];
+        size_t length;
+        int valid;
+    } hot;
 
     hc->status = status;
     hc->bytes_to_send = length;
@@ -626,6 +644,29 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         now = time((time_t*) 0);
         if (mod == (time_t) 0)
             mod = now;
+        /* Exclude ranges, errors, negotiated encodings and dynamic headers.
+         * Checking the exact stat identity prevents reuse across file changes
+         * or vhosts. Cache lookup is permitted only after normal access checks. */
+        cacheable = status == 200 && !partial_content &&
+            hc->method == METHOD_GET && hc->responselen == 0 &&
+            S_ISREG(hc->sb.st_mode) && length == hc->sb.st_size &&
+            encodings[0] == '\0' && extraheads[0] == '\0' &&
+            hc->hs->p3p[0] == '\0' && hc->hs->max_age < 0 &&
+            strlen(type) < sizeof(hot.type) &&
+            strlen(hc->hs->charset) < sizeof(hot.charset) &&
+            strlen(hc->protocol) < sizeof(hot.protocol);
+        if (cacheable && hot.valid && hot.date == now &&
+            hot.dev == hc->sb.st_dev && hot.ino == hc->sb.st_ino &&
+            hot.size == hc->sb.st_size &&
+            hot.mtime == hc->sb.st_mtime && hot.ctime == hc->sb.st_ctime &&
+            strcmp(hot.type, type) == 0 &&
+            strcmp(hot.charset, hc->hs->charset) == 0 &&
+            strcmp(hot.protocol, hc->protocol) == 0) {
+            httpd_realloc_str(&hc->response, &hc->maxresponse, hot.length);
+            memcpy(hc->response, hot.bytes, hot.length);
+            hc->responselen = hot.length;
+            return;
+        }
         (void) strftime(nowbuf, sizeof(nowbuf), rfc1123fmt, gmtime(&now));
         (void) strftime(modbuf, sizeof(modbuf), rfc1123fmt, gmtime(&mod));
         (void) my_snprintf(fixed_type, sizeof(fixed_type), type,
@@ -690,6 +731,23 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         if (extraheads[0] != '\0')
             add_response(hc, extraheads);
         add_response(hc, "\015\012");
+        if (cacheable && hc->responselen <= sizeof(hot.bytes)) {
+            /* Publish validity last, after copying the complete response.
+             * Do not cache partial headers or unexpected attached data. */
+            hot.valid = 0;
+            memcpy(hot.bytes, hc->response, hc->responselen);
+            hot.length = hc->responselen;
+            hot.dev = hc->sb.st_dev;
+            hot.ino = hc->sb.st_ino;
+            hot.size = hc->sb.st_size;
+            hot.mtime = hc->sb.st_mtime;
+            hot.ctime = hc->sb.st_ctime;
+            hot.date = now;
+            strcpy(hot.type, type);
+            strcpy(hot.charset, hc->hs->charset);
+            strcpy(hot.protocol, hc->protocol);
+            hot.valid = 1;
+        }
     }
 }
 
