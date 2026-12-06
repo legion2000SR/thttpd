@@ -2340,20 +2340,28 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
      * sendfile can take over as soon as the response headers are sent. */
     if (hc->sendfile_fd == -1 && hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD &&
         c->next_byte_index < c->end_byte_index) {
-        int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd >= 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                st.st_dev == hc->sb.st_dev && st.st_ino == hc->sb.st_ino &&
-                st.st_size == hc->sb.st_size && st.st_mtime == hc->sb.st_mtime &&
-                st.st_ctime == hc->sb.st_ctime)
-                hc->sendfile_fd = fd;
-            else {
-                (void) close(fd);
+        /* Prefer a sealed snapshot: no extra pathname lookup/fstat, and
+         * the sendfile bytes are identical to the authorised mmap snapshot.
+         * On non-memfd kernels keep the existing validated file path. */
+        hc->sendfile_fd = mmc_snapshot_fd(hc->file_address, &hc->sb);
+        if (hc->sendfile_fd < 0) {
+            int fd = open(hc->expnfilename,
+                          O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd >= 0) {
+                struct stat st;
+                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                    st.st_dev == hc->sb.st_dev && st.st_ino == hc->sb.st_ino &&
+                    st.st_size == hc->sb.st_size &&
+                    st.st_mtime == hc->sb.st_mtime &&
+                    st.st_ctime == hc->sb.st_ctime)
+                    hc->sendfile_fd = fd;
+                else {
+                    (void) close(fd);
+                    hc->sendfile_fd = -2;
+                }
+            } else
                 hc->sendfile_fd = -2;
-            }
-        } else
-            hc->sendfile_fd = -2;
+        }
     }
 #endif
 
