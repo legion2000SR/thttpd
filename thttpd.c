@@ -241,6 +241,7 @@ typedef struct {
     Timer* wakeup_timer;
     Timer* linger_timer;
     long wouldblock_delay;
+    int tcp_corked; /* Linux: batch static-file headers with sendfile body. */
     off_t bytes;
     off_t end_byte_index;
     off_t next_byte_index;
@@ -2192,6 +2193,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         c->linger_timer = (Timer*) 0;
         c->next_byte_index = 0;
         c->numtnums = 0;
+        c->tcp_corked = 0;
 
         /* Set the connection file descriptor to no-delay mode. */
         httpd_set_ndelay(c->hc->conn_fd);
@@ -2368,6 +2370,18 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         clear_connection(c, tvP);
         return;
     }
+#if defined(__linux__) && defined(TCP_CORK)
+    /* For a full, unthrottled sendfile response, hold the short headers
+     * until the first file-body packet. Release the cork on every close
+     * path, including errors and lingering-close transitions. */
+    if (hc->sendfile_fd >= 0 && !hc->got_range &&
+        c->max_limit == THROTTLE_NOLIMIT) {
+        int on = 1;
+        if (setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_CORK,
+                       (char*) &on, sizeof(on)) == 0)
+            c->tcp_corked = 1;
+    }
+#endif
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
@@ -2678,6 +2692,15 @@ static void finish_connection(connecttab* c, struct timeval* tvP) {
 static void clear_connection(connecttab* c, struct timeval* tvP) {
     ClientData client_data;
 
+#if defined(__linux__) && defined(TCP_CORK)
+    /* Uncork before shutdown or close, even if sendfile failed. */
+    if (c->tcp_corked) {
+        int off = 0;
+        (void) setsockopt(c->hc->conn_fd, IPPROTO_TCP, TCP_CORK,
+                          (char*) &off, sizeof(off));
+        c->tcp_corked = 0;
+    }
+#endif
     if (c->wakeup_timer != (Timer*) 0) {
         tmr_cancel(c->wakeup_timer);
         c->wakeup_timer = 0;
