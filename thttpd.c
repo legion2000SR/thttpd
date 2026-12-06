@@ -2117,12 +2117,13 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
     connecttab* c;
     ClientData client_data;
 
-    /* Bound accept work per event-loop iteration so an incoming flood
-     * cannot indefinitely delay existing clients or timer processing.
-     * Level-triggered listeners will be reported again while pending. */
+    /* Accept a moderate batch to drain bursts of new connections without
+     * burning a separate epoll wakeup for every small handful of clients.
+     * The finite cap still lets readable/writable clients and timers run. */
+    enum { MAX_ACCEPT_BATCH = 32 };
     int accepted = 0;
     for (;;) {
-        if (accepted >= 16)
+        if (accepted >= MAX_ACCEPT_BATCH)
             return 0;
         /* Is there room in the connection table? */
         if (num_connects >= max_connects
