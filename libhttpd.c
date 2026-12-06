@@ -594,10 +594,38 @@ static int etag_matches(const char* header, const char* etag) {
     return 0;
 }
 
+/* HTTP date formatting is expensive on the static-file hot path.  Each
+ * worker has its own address space and handles requests serially, so these
+ * three independent slots can safely cache Date, Last-Modified and Expires.
+ * The complete RFC 1123 value is keyed by its exact time_t, not by a TTL.
+ */
+static void format_http_date(char* out, size_t outlen, time_t when, unsigned slot) {
+    static struct {
+        time_t when;
+        char value[40];
+        int valid;
+    } cached[3];
+    static const char fmt[] = "%a, %d %b %Y %H:%M:%S GMT";
+    struct tm* utc;
+
+    if (slot >= 3 || outlen == 0)
+        return;
+    if (!cached[slot].valid || cached[slot].when != when) {
+        utc = gmtime(&when);
+        if (utc == (struct tm*) 0 ||
+            strftime(cached[slot].value, sizeof(cached[slot].value), fmt, utc) == 0) {
+            /* Keep the response well-formed on platforms with narrow time_t. */
+            (void) strcpy(cached[slot].value, "Thu, 01 Jan 1970 00:00:00 GMT");
+        }
+        cached[slot].when = when;
+        cached[slot].valid = 1;
+    }
+    (void) snprintf(out, outlen, "%s", cached[slot].value);
+}
+
 static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         char* extraheads, char* type, off_t length, time_t mod) {
     time_t now, expires;
-    const char* rfc1123fmt = "%a, %d %b %Y %H:%M:%S GMT";
     char nowbuf[100];
     char modbuf[100];
     char expbuf[100];
@@ -626,8 +654,8 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         now = time((time_t*) 0);
         if (mod == (time_t) 0)
             mod = now;
-        (void) strftime(nowbuf, sizeof(nowbuf), rfc1123fmt, gmtime(&now));
-        (void) strftime(modbuf, sizeof(modbuf), rfc1123fmt, gmtime(&mod));
+        format_http_date(nowbuf, sizeof(nowbuf), now, 0);
+        format_http_date(modbuf, sizeof(modbuf), mod, 1);
         (void) my_snprintf(fixed_type, sizeof(fixed_type), type,
                 hc->hs->charset);
         (void) my_snprintf(buf, sizeof(buf),
@@ -680,8 +708,7 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         }
         if (hc->hs->max_age >= 0) {
             expires = now + hc->hs->max_age;
-            (void) strftime(expbuf, sizeof(expbuf), rfc1123fmt,
-                    gmtime(&expires));
+            format_http_date(expbuf, sizeof(expbuf), expires, 2);
             (void) my_snprintf(buf, sizeof(buf),
                     "Cache-Control: max-age=%d\015\012Expires: %s\015\012",
                     hc->hs->max_age, expbuf);
