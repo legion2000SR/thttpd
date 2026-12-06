@@ -2301,14 +2301,8 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
-    /* Disable Nagle after request dispatch, so CGI children do not
-     ** inherit the setting before their sockets are established.
-     */
-    {
-        int on = 1;
-        (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
-                          (char*) &on, sizeof(on));
-    }
+    /* The accepted socket already has TCP_NODELAY set in
+     * handle_newconnect().  Avoid a redundant setsockopt per request. */
 
     /* Fill in end_byte_index. */
     if (hc->got_range) {
