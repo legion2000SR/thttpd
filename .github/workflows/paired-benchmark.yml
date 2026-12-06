@@ -24,7 +24,14 @@ jobs:
       - name: Build baseline and candidate
         run: |
           set -euo pipefail
-          git worktree add /tmp/thttpd-baseline f65e2b9172825dc5011af1ee80068a06129ee9da
+          # Compare branches against the actual master being replaced.
+          # On master itself, compare with the preceding first-parent commit.
+          if [[ "$GITHUB_REF_NAME" == "master" ]]; then
+            base_ref="${GITHUB_SHA}^1"
+          else
+            base_ref="origin/master"
+          fi
+          git worktree add /tmp/thttpd-baseline "$base_ref"
           (cd /tmp/thttpd-baseline && autoreconf -fiv && ./configure && make -j2)
           autoreconf -fiv
           ./configure
