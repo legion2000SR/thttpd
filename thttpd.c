@@ -41,6 +41,8 @@
 #include <sys/uio.h>
 #ifdef __linux__
 #include <sys/sendfile.h>
+/* Below this size, writev avoids opening and verifying a second file fd. */
+#define THTTPD_SENDFILE_THRESHOLD (256 * 1024)
 #endif
 #include <netinet/tcp.h>
 
@@ -2335,7 +2337,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
 #ifdef __linux__
     /* Headers are still pending here; validate the file now so that
      * sendfile can take over as soon as the response headers are sent. */
-    if (hc->sendfile_fd == -1 && hc->sb.st_size >= 65536 &&
+    if (hc->sendfile_fd == -1 && hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD &&
         c->next_byte_index < c->end_byte_index) {
         int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
@@ -2415,7 +2417,7 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     } else {
 #ifdef __linux__
         /* Keep the body untouched so the next writable event can sendfile it. */
-        if (hc->sb.st_size >= 65536 && c->end_byte_index > c->next_byte_index) {
+        if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD && c->end_byte_index > c->next_byte_index) {
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else
 #endif
