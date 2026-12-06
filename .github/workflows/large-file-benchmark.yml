@@ -1,0 +1,38 @@
+name: Repeat 1 MiB large-file benchmark
+
+on:
+  push:
+    paths:
+      - 'thttpd.c'
+      - 'libhttpd.c'
+      - 'tests/benchmark_wrk.py'
+      - '.github/workflows/large-file-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install benchmark dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Build candidate
+        run: autoreconf -fiv && bash ./configure && make -j2
+      - name: Build current master baseline
+        run: |
+          git worktree add /tmp/thttpd-master origin/master
+          (cd /tmp/thttpd-master && autoreconf -fiv && bash ./configure && make -j2)
+      - name: Three-round 1 MiB sustained comparison
+        run: |
+          set -o pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-master/thttpd --duration 5 --rounds 3 --concurrency 30 100 500 --payload-size 1048576 | tee large-file-benchmark.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: large-file-benchmark
+          path: large-file-benchmark.txt
