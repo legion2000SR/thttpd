@@ -2368,6 +2368,20 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         clear_connection(c, tvP);
         return;
     }
+
+#ifdef __linux__
+    /* Static large-file responses otherwise wait for a second epoll pass
+     * just to send headers and a third pass for sendfile(). The accepted
+     * TCP socket is already nonblocking, so try one bounded header write
+     * and one bounded file write without sleeping or looping. If the socket
+     * blocks, level-triggered EPOLLOUT resumes the normal path. Preserve
+     * the existing throttle and connection-cleanup state machines. */
+    if (hc->sendfile_fd >= 0 && c->max_limit == THROTTLE_NOLIMIT) {
+        handle_send(c, tvP);
+        if (c->conn_state == CNST_SENDING && hc->responselen == 0)
+            handle_send(c, tvP);
+    }
+#endif
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
