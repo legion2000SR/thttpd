@@ -130,6 +130,34 @@ class HTTPRegression(unittest.TestCase):
         self.assertIn(b'HTTP/1.1 200', head)
         self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
 
+    def test_large_static_body_and_ranges(self):
+        # Covers both snapshot/writev and validated sendfile large responses.
+        # Verify complete bodies and byte ranges, including a second request
+        # after an initial response has populated the file snapshot cache.
+        payload = bytes(range(256)) * 4096
+        target = self.root / 'large-transfer.bin'
+        target.write_bytes(payload)
+        target.chmod(0o644)
+
+        def fetch(extra=b''):
+            response = self.request(
+                b'GET /large-transfer.bin HTTP/1.1\r\n'
+                b'Host: localhost\r\n' + extra + b'\r\n')
+            head, separator, body = response.partition(b'\r\n\r\n')
+            self.assertTrue(separator)
+            return head, body
+
+        for _ in range(2):
+            head, body = fetch()
+            self.assertIn(b'200', head.split(b'\r\n', 1)[0])
+            self.assertEqual(body, payload)
+            self.assertIn(b'Content-Length: 1048576', head)
+
+        head, body = fetch(b'Range: bytes=1234-8191\r\n')
+        self.assertIn(b'206', head.split(b'\r\n', 1)[0])
+        self.assertIn(b'Content-Range: bytes 1234-8191/1048576', head)
+        self.assertEqual(body, payload[1234:8192])
+
     def test_etag_conditional_get(self):
         first = self.request(b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         import re
