@@ -2365,6 +2365,15 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         clear_connection(c, tvP);
         return;
     }
+#ifdef HAVE_EPOLL
+    /*
+     * The socket is nonblocking and already has a complete response.
+     * Try the first write while its request data is hot in cache rather
+     * than waiting for another epoll_wait() round trip.  handle_send()
+     * retains the normal backpressure, throttle and error paths.
+     */
+    handle_send(c, tvP);
+#endif
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
