@@ -82,9 +82,6 @@
 #ifndef MIN_SEALED_SNAPSHOT_SIZE
 #define MIN_SEALED_SNAPSHOT_SIZE (256 * 1024)
 #endif
-#ifndef _REOPEN_INITIAL_HASH_SIZE
-#define _REOPEN_INITIAL_HASH_SIZE
-#endif
 
 #ifndef MAX
 #define MAX(a,b) ((a)>(b)?(a):(b))
