@@ -2365,11 +2365,6 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-    /* A failed interest change must not strand a live connection. */
-    if (fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE) < 0) {
-        clear_connection(c, tvP);
-        return;
-    }
 #if defined(__linux__) && defined(TCP_CORK)
     /* For a full, unthrottled sendfile response, hold the short headers
      * until the first file-body packet. Release the cork on every close
@@ -2388,11 +2383,23 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
      * sockets, EAGAIN handling and the usual 1 MiB per-call limit are
      * unchanged. Only unthrottled verified sendfile responses qualify. */
     if (hc->sendfile_fd >= 0 && c->max_limit == THROTTLE_NOLIMIT) {
+        /* The descriptor is already registered for reads. Attempt the
+         * bounded nonblocking transfer before changing its epoll interest:
+         * a fully sent response needs only the existing close/del path,
+         * avoiding a redundant EPOLL_CTL_MOD for short-lived requests. */
         handle_send(c, tvP);
         if (c->conn_state == CNST_SENDING && hc->responselen == 0)
             handle_send(c, tvP);
+        if (c->conn_state != CNST_SENDING)
+            return;
     }
 #endif
+    /* Partial writes or EAGAIN still need writable notifications. A
+     * failed interest change must not strand a live connection. */
+    if (fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE) < 0) {
+        clear_connection(c, tvP);
+        return;
+    }
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
