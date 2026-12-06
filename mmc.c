@@ -37,6 +37,20 @@
 #include <fcntl.h>
 #include <syslog.h>
 #include <errno.h>
+#if defined(__linux__) && defined(HAVE_MMAP)
+#include <sys/syscall.h>
+#include <linux/memfd.h>
+/* Linux seal commands are stable even when libc hides GNU extensions. */
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_SEAL_SEAL
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
+#endif
+#endif
 
 #ifdef HAVE_MMAP
 #include <sys/mman.h>
@@ -61,6 +75,16 @@
 #ifndef INITIAL_HASH_SIZE
 #define INITIAL_HASH_SIZE (1 << 10)
 #endif
+/* A sealed snapshot consumes an fd until cache expiry; cap the total. */
+#ifndef MAX_SEALED_SNAPSHOTS
+#define MAX_SEALED_SNAPSHOTS 128
+#endif
+#ifndef MIN_SEALED_SNAPSHOT_SIZE
+#define MIN_SEALED_SNAPSHOT_SIZE (256 * 1024)
+#endif
+#ifndef _REOPEN_INITIAL_HASH_SIZE
+#define _REOPEN_INITIAL_HASH_SIZE
+#endif
 
 #ifndef MAX
 #define MAX(a,b) ((a)>(b)?(a):(b))
@@ -78,6 +102,7 @@ typedef struct MapStruct {
     int refcount;
     time_t reftime;
     void* addr;
+    int snapshot_fd; /* Immutable Linux memfd backing, or -1. */
     unsigned int hash;
     int hash_idx;
     struct MapStruct* next;
@@ -92,6 +117,7 @@ static int hash_size;
 static unsigned int hash_mask;
 static time_t expire_age = DEFAULT_EXPIRE_AGE;
 static off_t mapped_bytes = 0;
+static int sealed_snapshot_count = 0;
 
 /* Forwards. */
 static void panic(void);
@@ -100,6 +126,89 @@ static int check_hash_size(void);
 static int add_hash(Map* m);
 static Map* find_hash(ino_t ino, dev_t dev, off_t size, time_t ct);
 static unsigned int hash(ino_t ino, dev_t dev, off_t size, time_t ct);
+
+/* Keep a large snapshot in a sealed anonymous memory file.  Its pages
+ * also back the read-only mmap, so the cache does not retain two copies.
+ * This is best-effort: if memfd/sealing is unavailable, use the existing
+ * anonymous read-only snapshot instead. */
+static int
+create_sealed_snapshot(int source_fd, size_t size, void** addrP) {
+#if defined(__linux__) && defined(HAVE_MMAP) && defined(SYS_memfd_create)
+    int backing;
+    void* writable;
+    void* readonly;
+    int seals = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE;
+
+    backing = (int) syscall(SYS_memfd_create, "thttpd-file-snapshot",
+                            MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (backing < 0)
+        return -1;
+    if (ftruncate(backing, (off_t) size) < 0) {
+        (void) close(backing);
+        return -1;
+    }
+    writable = mmap((void*) 0, size, PROT_READ | PROT_WRITE,
+                    MAP_SHARED, backing, 0);
+    if (writable == MAP_FAILED) {
+        (void) close(backing);
+        return -1;
+    }
+    if (httpd_read_fully(source_fd, writable, size) != size) {
+        (void) munmap(writable, size);
+        (void) close(backing);
+        return -1;
+    }
+    /* F_SEAL_WRITE rejects outstanding writable shared mappings. */
+    if (munmap(writable, size) < 0 ||
+        fcntl(backing, F_ADD_SEALS, seals) < 0) {
+        (void) close(backing);
+        return -1;
+    }
+    readonly = mmap((void*) 0, size, PROT_READ, MAP_SHARED, backing, 0);
+    if (readonly == MAP_FAILED) {
+        (void) close(backing);
+        return -1;
+    }
+    *addrP = readonly;
+    return backing;
+#else
+    (void) source_fd;
+    (void) size;
+    (void) addrP;
+    return -1;
+#endif
+}
+
+/* Duplicate only a *sealed* immutable cached snapshot, never an unverified
+ * original file descriptor. The request's mmc_map reference holds its map
+ * alive until httpd_close_conn, including while sendfile is in progress. */
+int mmc_snapshot_fd(void* addr, const struct stat* sbP) {
+#if defined(__linux__) && defined(HAVE_MMAP)
+    Map* m;
+    if (addr == (void*) 0 || sbP == (const struct stat*) 0)
+        return -1;
+    m = find_hash(sbP->st_ino, sbP->st_dev, sbP->st_size, sbP->st_ctime);
+    if (m == (Map*) 0 || m->addr != addr ||
+        m->refcount <= 0 || m->snapshot_fd < 0)
+        return -1;
+#ifdef F_DUPFD_CLOEXEC
+    return fcntl(m->snapshot_fd, F_DUPFD_CLOEXEC, 0);
+#else
+    {
+        int fd = dup(m->snapshot_fd);
+        if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            (void) close(fd);
+            return -1;
+        }
+        return fd;
+    }
+#endif
+#else
+    (void) addr;
+    (void) sbP;
+    return -1;
+#endif
+}
 
 void*
 mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
@@ -179,6 +288,7 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     m->ino = sb.st_ino;
     m->dev = sb.st_dev;
     m->size = sb.st_size;
+    m->snapshot_fd = -1;
     m->ct = sb.st_ctime;
     m->refcount = 1;
     m->reftime = now;
@@ -201,31 +311,47 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
          * truncates the file while a response is in progress.  Snapshot
          * into anonymous memory so later filesystem changes cannot crash
          * a worker or change bytes halfway through a response. */
-        m->addr = mmap(0, size_size, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (m->addr == MAP_FAILED && errno == ENOMEM) {
-            panic();
+        if (size_size >= MIN_SEALED_SNAPSHOT_SIZE &&
+            sealed_snapshot_count < MAX_SEALED_SNAPSHOTS) {
+            m->snapshot_fd = create_sealed_snapshot(fd, size_size, &m->addr);
+            /* A failed best-effort memfd attempt may have read the source. */
+            if (m->snapshot_fd < 0 &&
+                lseek(fd, (off_t) 0, SEEK_SET) < 0) {
+                (void) close(fd);
+                free((void*) m);
+                --alloc_count;
+                return (void*) 0;
+            }
+        }
+        if (m->snapshot_fd < 0) {
             m->addr = mmap(0, size_size, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        }
-        if (m->addr == MAP_FAILED) {
-            syslog(LOG_ERR, "anonymous mmap - %m");
-            (void) close(fd);
-            free((void*) m);
-            --alloc_count;
-            return (void*) 0;
-        }
-        if (httpd_read_fully(fd, m->addr, size_size) != size_size) {
-            syslog(LOG_WARNING, "file changed while creating response snapshot");
-            (void) munmap(m->addr, size_size);
-            (void) close(fd);
-            free((void*) m);
-            --alloc_count;
-            return (void*) 0;
+            if (m->addr == MAP_FAILED && errno == ENOMEM) {
+                panic();
+                m->addr = mmap(0, size_size, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            }
+            if (m->addr == MAP_FAILED) {
+                syslog(LOG_ERR, "anonymous mmap - %m");
+                (void) close(fd);
+                free((void*) m);
+                --alloc_count;
+                return (void*) 0;
+            }
+            if (httpd_read_fully(fd, m->addr, size_size) != size_size) {
+                syslog(LOG_WARNING, "file changed while creating response snapshot");
+                (void) munmap(m->addr, size_size);
+                (void) close(fd);
+                free((void*) m);
+                --alloc_count;
+                return (void*) 0;
+            }
         }
         if (mprotect(m->addr, size_size, PROT_READ) < 0) {
             syslog(LOG_ERR, "mprotect response snapshot - %m");
             (void) munmap(m->addr, size_size);
+            if (m->snapshot_fd >= 0)
+                (void) close(m->snapshot_fd);
             (void) close(fd);
             free((void*) m);
             --alloc_count;
@@ -270,10 +396,15 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
             free(m->addr);
 #endif
         }
+        if (m->snapshot_fd >= 0)
+            (void) close(m->snapshot_fd);
         free((void*) m);
         --alloc_count;
         return (void*) 0;
     }
+
+    if (m->snapshot_fd >= 0)
+        ++sealed_snapshot_count;
 
     /* Put the Map on the active list. */
     m->next = maps;
@@ -374,6 +505,11 @@ static void really_unmap(Map** mm) {
     Map* m;
 
     m = *mm;
+    if (m->snapshot_fd >= 0) {
+        (void) close(m->snapshot_fd);
+        m->snapshot_fd = -1;
+        --sealed_snapshot_count;
+    }
     if (m->size != 0) {
 #ifdef HAVE_MMAP
         if ( munmap( m->addr, m->size ) < 0 )
