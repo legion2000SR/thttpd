@@ -130,6 +130,39 @@ class HTTPRegression(unittest.TestCase):
         self.assertIn(b'HTTP/1.1 200', head)
         self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
 
+    def test_large_corked_sendfile_and_range(self):
+        data = bytes(range(256)) * 4096
+        target = self.root / 'corked.bin'
+        target.write_bytes(data)
+        target.chmod(0o644)
+
+        for header, expected in (
+            (b'', data),
+            (b'Range: bytes=100-8191\r\n', data[100:8192]),
+            (b'', data),
+        ):
+            raw = self.request(b'GET /corked.bin HTTP/1.1\r\n'
+                               b'Host: localhost\r\n' + header + b'\r\n')
+            head, marker, body = raw.partition(b'\r\n\r\n')
+            self.assertTrue(marker)
+            self.assertEqual(body, expected)
+            self.assertIn(b'206' if header else b'200',
+                          head.split(b'\r\n', 1)[0])
+
+    def test_aborted_large_response_does_not_strand_worker(self):
+        data = b'x' * (1024 * 1024)
+        target = self.root / 'abort-large.bin'
+        target.write_bytes(data)
+        target.chmod(0o644)
+        for _ in range(3):
+            with socket.create_connection(('127.0.0.1', self.port), timeout=2) as s:
+                s.sendall(b'GET /abort-large.bin HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                # Drop the client before reading the large response.
+            response = self.request(
+                b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            self.assertIn(b'200', response.split(b'\r\n', 1)[0])
+            self.assertIn(b'REGRESSION_OK', response)
+
     def test_etag_conditional_get(self):
         first = self.request(b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         import re
