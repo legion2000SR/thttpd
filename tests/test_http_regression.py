@@ -149,6 +149,39 @@ class HTTPRegression(unittest.TestCase):
             self.assertIn(b'206' if header else b'200',
                           head.split(b'\r\n', 1)[0])
 
+    def test_large_cached_descriptor_cannot_cross_file_replacement(self):
+        """A new inode at the same path must never reuse the old open file."""
+        target = self.root / 'cached-descriptor.bin'
+        old = b'A' * (1024 * 1024)
+        new = b'B' * (1024 * 1024)
+        target.write_bytes(old)
+        target.chmod(0o644)
+
+        def fetch(extra=b''):
+            raw = self.request(
+                b'GET /cached-descriptor.bin HTTP/1.1\r\n'
+                b'Host: localhost\r\n' + extra + b'\r\n')
+            head, sep, body = raw.partition(b'\r\n\r\n')
+            self.assertTrue(sep)
+            return head, body
+
+        for _ in range(2):
+            head, body = fetch()
+            self.assertIn(b'200', head.split(b'\r\n', 1)[0])
+            self.assertEqual(body, old)
+
+        replacement = self.root / 'replacement.bin'
+        replacement.write_bytes(new)
+        replacement.chmod(0o644)
+        replacement.replace(target)
+        for _ in range(2):
+            head, body = fetch()
+            self.assertIn(b'200', head.split(b'\r\n', 1)[0])
+            self.assertEqual(body, new)
+        head, body = fetch(b'Range: bytes=400-900\r\n')
+        self.assertIn(b'206', head.split(b'\r\n', 1)[0])
+        self.assertEqual(body, new[400:901])
+
     def test_aborted_large_response_does_not_strand_worker(self):
         data = b'x' * (1024 * 1024)
         target = self.root / 'abort-large.bin'
