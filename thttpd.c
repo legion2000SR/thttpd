@@ -2298,10 +2298,14 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
-    /* Disable Nagle after request dispatch, so CGI children do not
-     ** inherit the setting before their sockets are established.
+    /* Headers and small static bodies use one writev() on the normal
+     * path.  Nagle is not useful for that one-shot transfer, so avoid an
+     * extra socket option syscall for every short-lived connection.
+     * Keep TCP_NODELAY for keep-alive, dynamic handlers and large files
+     * whose headers and body may require separate socket writes.
      */
-    {
+    if (hc->keep_alive || hc->file_address == (char*) 0 ||
+        hc->bytes_to_send >= 65536) {
         int on = 1;
         (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
                           (char*) &on, sizeof(on));
