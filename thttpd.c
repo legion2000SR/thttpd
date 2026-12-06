@@ -42,7 +42,7 @@
 #ifdef __linux__
 #include <sys/sendfile.h>
 /* Prefer a single writev() for medium files; avoid an extra file open. */
-#define THTTPD_SENDFILE_THRESHOLD (256 * 1024)
+#define THTTPD_SENDFILE_THRESHOLD (2 * 1024 * 1024)
 #endif
 #include <netinet/tcp.h>
 
