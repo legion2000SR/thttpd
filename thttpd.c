@@ -2360,20 +2360,25 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-    /* A failed interest change must not strand a live connection. */
+#ifdef HAVE_EPOLL
+    /*
+     * Try a nonblocking first write while the socket is still watched for
+     * reads. Most small responses complete here, avoiding an unnecessary
+     * epoll_ctl(MOD) and a second epoll_wait() trip. If the socket blocks
+     * or a partial response remains, switch to EPOLLOUT below.
+     *
+     * handle_send() may complete, pause, linger or close the connection;
+     * only a still-sending connection needs its event interest changed.
+     */
+    handle_send(c, tvP);
+    if (c->conn_state != CNST_SENDING)
+        return;
+#endif
+    /* Preserve the usual backpressure path for incomplete responses. */
     if (fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE) < 0) {
         clear_connection(c, tvP);
         return;
     }
-#ifdef HAVE_EPOLL
-    /*
-     * The socket is nonblocking and already has a complete response.
-     * Try the first write while its request data is hot in cache rather
-     * than waiting for another epoll_wait() round trip.  handle_send()
-     * retains the normal backpressure, throttle and error paths.
-     */
-    handle_send(c, tvP);
-#endif
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
