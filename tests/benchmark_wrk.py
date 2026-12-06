@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Sustained closed-connection HTTP benchmark with wrk.
+
+Both nginx and thttpd run with one worker and HTTP keep-alive disabled.
+Results are exploratory; compare paired medians and check socket errors.
+"""
+import argparse
+import json
+import pathlib
+import re
+import shutil
+import statistics
+import subprocess
+import tempfile
+from benchmark_nginx import free_port, get, run_process
+
+SERVER = pathlib.Path(__file__).resolve().parents[1] / "thttpd"
+
+
+def wrk(port, concurrency, duration):
+    command = [
+        "wrk", "-t4", f"-c{concurrency}", f"-d{duration}s",
+        "-H", "Connection: close",
+        f"http://127.0.0.1:{port}/payload.bin",
+    ]
+    run = subprocess.run(command, capture_output=True, text=True,
+                         timeout=duration + 25, check=True)
+    output = run.stdout
+    match = re.search(r"Requests/sec:\s*([\d.]+)", output)
+    if not match:
+        raise RuntimeError(f"Missing throughput in wrk output:\n{output}\n{run.stderr}")
+    errors = {}
+    for category in ("connect", "read", "write", "timeout"):
+        m = re.search(rf"{category}\s+(\d+)", output)
+        errors[category] = int(m.group(1)) if m else 0
+    non2xx = re.search(r"Non-2xx or 3xx responses:\s*(\d+)", output)
+    bad_responses = int(non2xx.group(1)) if non2xx else 0
+    if bad_responses:
+        raise RuntimeError(f"Server returned {bad_responses} unexpected HTTP responses:\n{output}")
+    return {"rps": float(match.group(1)), "socket_errors": errors}
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--rounds", type=int, default=2)
+    p.add_argument("--duration", type=int, default=6)
+    p.add_argument("--concurrency", type=int, nargs="+", default=[30, 100, 500])
+    p.add_argument("--payload-size", type=int, nargs="+", default=[4096, 65536, 1048576])
+    a = p.parse_args()
+    if a.rounds < 1 or a.duration < 2 or any(c < 1 for c in a.concurrency):
+        p.error("Invalid benchmark duration, rounds or concurrency")
+    if not SERVER.exists() or not shutil.which("nginx") or not shutil.which("wrk"):
+        p.error("Build ./thttpd and install nginx and wrk")
+    data = {"settings": vars(a), "samples": []}
+    with tempfile.TemporaryDirectory(prefix="thttpd-wrk-") as temp:
+        root = pathlib.Path(temp)
+        root.chmod(0o755)
+        www = root / "www"
+        www.mkdir(mode=0o755)
+        for size in a.payload_size:
+            (www / "payload.bin").write_bytes(b"x" * size)
+            for run_index in range(a.rounds):
+                order = ("thttpd", "nginx") if run_index % 2 == 0 else ("nginx", "thttpd")
+                for name in order:
+                    port = free_port()
+                    if name == "thttpd":
+                        config = root / "thttpd.conf"
+                        config.write_text(
+                            f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
+                            "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
+                            "ddos_enabled=0\nvhost=0\n"
+                        )
+                        cmd = [str(SERVER), "-C", str(config), "-D"]
+                    else:
+                        prefix = root / "nginx"
+                        prefix.mkdir(exist_ok=True)
+                        (prefix / "logs").mkdir(exist_ok=True)
+                        config = prefix / "nginx.conf"
+                        config.write_text(
+                            "worker_processes 1;\npid nginx.pid;\n"
+                            "events { worker_connections 1024; }\n"
+                            "http { access_log off; sendfile on; keepalive_timeout 0; "
+                            f"server {{ listen 127.0.0.1:{port}; root {www}; }} }}\n"
+                        )
+                        cmd = ["nginx", "-p", str(prefix) + "/", "-c",
+                               str(config), "-g", "daemon off;"]
+                    proc = run_process(cmd, port)
+                    try:
+                        get(port, size)  # Verify status and body length.
+                        for concurrent in a.concurrency:
+                            print(f"Benchmark {name}: size={size}, c={concurrent}, "
+                                  f"round={run_index + 1}", flush=True)
+                            result = wrk(port, concurrent, a.duration)
+                            row = {"name": name, "size": size, "concurrency": concurrent,
+                                   "round": run_index + 1, **result}
+                            data["samples"].append(row)
+                            print(json.dumps(row), flush=True)
+                    finally:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=4)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait()
+                        proc.stderr.close()
+    data["medians"] = []
+    for size in a.payload_size:
+        for c in a.concurrency:
+            rates = {
+                name: statistics.median(
+                    r["rps"] for r in data["samples"]
+                    if r["name"] == name and r["size"] == size and r["concurrency"] == c
+                )
+                for name in ("thttpd", "nginx")
+            }
+            data["medians"].append({
+                "size": size, "concurrency": c, **rates,
+                "thttpd_vs_nginx_pct": round((rates["thttpd"] / rates["nginx"] - 1) * 100, 2)
+            })
+    print("SUSTAINED_BENCHMARK_RESULTS=" + json.dumps(data, separators=(",", ":")), flush=True)
+
+
+if __name__ == "__main__":
+    main()
