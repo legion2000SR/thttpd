@@ -2123,7 +2123,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
     /* Accept a moderate batch to drain bursts of new connections without
      * burning a separate epoll wakeup for every small handful of clients.
      * The finite cap still lets readable/writable clients and timers run. */
-    enum { MAX_ACCEPT_BATCH = 32 };
+    enum { MAX_ACCEPT_BATCH = 64 };
     int accepted = 0;
     for (;;) {
         if (accepted >= MAX_ACCEPT_BATCH)
