@@ -1821,6 +1821,7 @@ expand_symlinks(char* path, char** restP, int no_symlink_check, int tildemapped)
 int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     httpd_sockaddr sa;
     socklen_t sz;
+    int atomic_accept = 0;
 
     if (!hc->initialized) {
         /* A partially allocated connection can be retried after ENOMEM.
@@ -1868,11 +1869,22 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
         hc->initialized = 1;
     }
 
-    /* Accept the new connection. */
+    /* Atomic accept installs nonblocking and close-on-exec together on
+     * Linux, removing per-client fcntl calls. Old kernels use the safe
+     * accept() fallback, with both flags applied before returning. */
     sz = sizeof(sa);
+#if defined(__linux__) && defined(SYS_accept4) && defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
+    hc->conn_fd = (int) syscall(SYS_accept4, listen_fd, &sa.sa, &sz,
+                                SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (hc->conn_fd >= 0)
+        atomic_accept = 1;
+    else if (errno == ENOSYS || errno == EINVAL)
+        hc->conn_fd = accept(listen_fd, &sa.sa, &sz);
+#else
     hc->conn_fd = accept(listen_fd, &sa.sa, &sz);
+#endif
     if (hc->conn_fd < 0) {
-        if (errno == EWOULDBLOCK)
+        if (errno == EWOULDBLOCK || errno == EAGAIN)
             return GC_NO_MORE;
         /* ECONNABORTED means the connection was closed by the client while
          ** it was waiting in the listen queue.  It's not worth logging.
@@ -1887,7 +1899,10 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
         hc->conn_fd = -1;
         return GC_FAIL;
     }
-    (void) fcntl(hc->conn_fd, F_SETFD, 1);
+    if (!atomic_accept) {
+        (void) fcntl(hc->conn_fd, F_SETFD, FD_CLOEXEC);
+        httpd_set_ndelay(hc->conn_fd);
+    }
     hc->hs = hs;
     (void) memset(&hc->client_addr, 0, sizeof(hc->client_addr));
     (void) memmove(&hc->client_addr, &sa, sockaddr_len(&sa));
