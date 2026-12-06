@@ -1,6 +1,6 @@
 /* mmc.h - header file for mmap cache package
 **
-** Copyright © 1998,2014 by Jef Poskanzer <jef@mail.acme.com>.
+** Copyright Â© 1998,2014 by Jef Poskanzer <jef@mail.acme.com>.
 ** All rights reserved.
 **
 ** Redistribution and use in source and binary forms, with or without
@@ -33,6 +33,11 @@
 ** Same for the current time.
 */
 void* mmc_map( char* filename, struct stat* sbP, struct timeval* nowP );
+
+/* Return a close-on-exec duplicate of an immutable, sealed Linux snapshot
+ * when available. The caller must close the returned fd; -1 means fallback
+ * to the existing validated original-file path. */
+int mmc_snapshot_fd(void* addr, const struct stat* sbP);
 
 /* Done with an mmap()ed area that was returned by mmc_map().
 ** If you have a stat buffer on the file, pass it in, otherwise pass 0.
