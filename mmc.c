@@ -58,6 +58,12 @@
 #ifndef DESIRED_MAX_MAPPED_BYTES
 #define DESIRED_MAX_MAPPED_BYTES 1000000000
 #endif
+/* Keep only a bounded number of large-file descriptors per worker.
+ * Descriptors are close-on-exec, and normal open/fstat remains the fallback. */
+#ifdef __linux__
+#define MAX_CACHED_SENDFILE_FDS 64
+#define MIN_CACHED_SENDFILE_SIZE (256 * 1024)
+#endif
 #ifndef INITIAL_HASH_SIZE
 #define INITIAL_HASH_SIZE (1 << 10)
 #endif
@@ -78,6 +84,7 @@ typedef struct MapStruct {
     int refcount;
     time_t reftime;
     void* addr;
+    int sendfile_fd;
     unsigned int hash;
     int hash_idx;
     struct MapStruct* next;
@@ -92,6 +99,9 @@ static int hash_size;
 static unsigned int hash_mask;
 static time_t expire_age = DEFAULT_EXPIRE_AGE;
 static off_t mapped_bytes = 0;
+#ifdef __linux__
+static int cached_sendfile_fds = 0;
+#endif
 
 /* Forwards. */
 static void panic(void);
@@ -182,6 +192,7 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     m->ct = sb.st_ctime;
     m->refcount = 1;
     m->reftime = now;
+    m->sendfile_fd = -1;
 
     /* Avoid doing anything for zero-length files; some systems don't like
      ** to mmap them, other systems dislike mallocing zero bytes.
@@ -258,10 +269,9 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         }
 #endif /* HAVE_MMAP */
     }
-    (void) close(fd);
-
     /* Put the Map into the hash table. */
     if (add_hash(m) < 0) {
+        (void) close(fd);
         syslog(LOG_ERR, "add_hash() failure");
         if (m->size != 0) {
 #ifdef HAVE_MMAP
@@ -275,6 +285,24 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         return (void*) 0;
     }
 
+#ifdef __linux__
+    /* mmc_map has already opened, fstat-validated and snapshotted this
+     * file. Reuse that descriptor for later sendfile() transfers rather
+     * than repeating a pathname lookup on every request. Every duplicate
+     * is validated with fstat() again before serving content. */
+    if (m->size >= MIN_CACHED_SENDFILE_SIZE &&
+        cached_sendfile_fds < MAX_CACHED_SENDFILE_FDS) {
+        int flags = fcntl(fd, F_GETFD, 0);
+        if (flags >= 0 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0) {
+            m->sendfile_fd = fd;
+            ++cached_sendfile_fds;
+            fd = -1;
+        }
+    }
+#endif
+    if (fd >= 0)
+        (void) close(fd);
+
     /* Put the Map on the active list. */
     m->next = maps;
     maps = m;
@@ -285,6 +313,39 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
 
     /* And return the address. */
     return m->addr;
+}
+
+/* Duplicate a live snapshot's cached descriptor, if one exists.
+ * A caller must still fstat() it against the authorized request metadata.
+ * Never return the cache-owned descriptor: every connection owns its copy.
+ */
+int mmc_dup_sendfile_fd(void* addr, const struct stat* sbP) {
+#ifdef __linux__
+    Map* m;
+    if (addr == (void*) 0 || sbP == (const struct stat*) 0)
+        return -1;
+    m = find_hash(sbP->st_ino, sbP->st_dev, sbP->st_size, sbP->st_ctime);
+    if (m == (Map*) 0 || m->addr != addr || m->sendfile_fd < 0)
+        return -1;
+#ifdef F_DUPFD_CLOEXEC
+    return fcntl(m->sendfile_fd, F_DUPFD_CLOEXEC, 0);
+#else
+    {
+        int fd = dup(m->sendfile_fd);
+        if (fd < 0)
+            return -1;
+        if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            (void) close(fd);
+            return -1;
+        }
+        return fd;
+    }
+#endif
+#else
+    (void) addr;
+    (void) sbP;
+    return -1;
+#endif
 }
 
 void mmc_unmap(void* addr, struct stat* sbP, struct timeval* nowP) {
@@ -374,6 +435,13 @@ static void really_unmap(Map** mm) {
     Map* m;
 
     m = *mm;
+#ifdef __linux__
+    if (m->sendfile_fd >= 0) {
+        (void) close(m->sendfile_fd);
+        m->sendfile_fd = -1;
+        --cached_sendfile_fds;
+    }
+#endif
     if (m->size != 0) {
 #ifdef HAVE_MMAP
         if ( munmap( m->addr, m->size ) < 0 )
