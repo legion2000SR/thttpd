@@ -2342,7 +2342,11 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
      * sendfile can take over as soon as the response headers are sent. */
     if (hc->sendfile_fd == -1 && hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD &&
         c->next_byte_index < c->end_byte_index) {
-        int fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        /* Try the bounded snapshot descriptor cache first; preserve
+         * existing pathname-open fallback and full fstat() validation. */
+        int fd = mmc_dup_sendfile_fd(hc->file_address, &hc->sb);
+        if (fd < 0)
+            fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             struct stat st;
             if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
