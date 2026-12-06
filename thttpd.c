@@ -2370,17 +2370,10 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         clear_connection(c, tvP);
         return;
     }
-#if defined(__linux__) && defined(TCP_CORK)
-    /* For a full, unthrottled sendfile response, hold the short headers
-     * until the first file-body packet. Release the cork on every close
-     * path, including errors and lingering-close transitions. */
-    if (hc->sendfile_fd >= 0 && !hc->got_range &&
-        c->max_limit == THROTTLE_NOLIMIT) {
-        int on = 1;
-        if (setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_CORK,
-                       (char*) &on, sizeof(on)) == 0)
-            c->tcp_corked = 1;
-    }
+#ifdef __linux__
+    /* Per-call MSG_MORE on the headers can coalesce them with sendfile()
+     * without storing TCP_CORK state or issuing two socket option calls.
+     * Only validated, unthrottled sendfile responses use this path. */
 #endif
 #ifdef __linux__
     /* A bounded pair of immediate writes avoids a separate epoll turn for
@@ -2443,7 +2436,14 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     } else {
 #ifdef __linux__
         /* Keep the body untouched so the next writable event can sendfile it. */
-        if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD && c->end_byte_index > c->next_byte_index) {
+        if (hc->sendfile_fd >= 0 && !hc->got_range &&
+            c->max_limit == THROTTLE_NOLIMIT) {
+            /* Buffer headers in the TCP stack until the first sendfile
+             * segment; unlike TCP_CORK this flag is not socket state. */
+            sz = send(hc->conn_fd, hc->response, hc->responselen,
+                      MSG_MORE | MSG_NOSIGNAL);
+        } else if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD &&
+                   c->end_byte_index > c->next_byte_index) {
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else
 #endif
