@@ -2382,6 +2382,17 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
             c->tcp_corked = 1;
     }
 #endif
+#ifdef __linux__
+    /* A bounded pair of immediate writes avoids a separate epoll turn for
+     * headers and another turn for the first sendfile chunk. Nonblocking
+     * sockets, EAGAIN handling and the usual 1 MiB per-call limit are
+     * unchanged. Only unthrottled verified sendfile responses qualify. */
+    if (hc->sendfile_fd >= 0 && c->max_limit == THROTTLE_NOLIMIT) {
+        handle_send(c, tvP);
+        if (c->conn_state == CNST_SENDING && hc->responselen == 0)
+            handle_send(c, tvP);
+    }
+#endif
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
