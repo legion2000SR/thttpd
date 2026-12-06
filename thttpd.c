@@ -2190,9 +2190,8 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         c->next_byte_index = 0;
         c->numtnums = 0;
 
-        /* Set the connection file descriptor to no-delay mode. */
-        httpd_set_ndelay(c->hc->conn_fd);
-
+        /* httpd_get_conn() now sets nonblocking and close-on-exec flags.
+         * On Linux accept4() does both atomically. */
         fdwatch_add_fd(c->hc->conn_fd, c, FDW_READ);
 
         ++stats_connections;
