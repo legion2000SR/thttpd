@@ -2371,11 +2371,6 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 #ifdef __linux__
-    /* Per-call MSG_MORE on the headers can coalesce them with sendfile()
-     * without storing TCP_CORK state or issuing two socket option calls.
-     * Only validated, unthrottled sendfile responses use this path. */
-#endif
-#ifdef __linux__
     /* A bounded pair of immediate writes avoids a separate epoll turn for
      * headers and another turn for the first sendfile chunk. Nonblocking
      * sockets, EAGAIN handling and the usual 1 MiB per-call limit are
