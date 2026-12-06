@@ -130,6 +130,40 @@ class HTTPRegression(unittest.TestCase):
         self.assertIn(b'HTTP/1.1 200', head)
         self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
 
+    def test_sealed_large_snapshot_reuse_and_invalidation(self):
+        # A sealed sendfile source must preserve exact bytes across requests,
+        # honour ranges, and never reuse the old body after a file update.
+        data = bytes(range(256)) * 4096
+        target = self.root / 'sealed-large.bin'
+        target.write_bytes(data)
+        target.chmod(0o644)
+        first_time = int(time.time()) - 3600
+        os.utime(target, (first_time, first_time))
+
+        def fetch(extra=b''):
+            response = self.request(
+                b'GET /sealed-large.bin HTTP/1.1\r\nHost: localhost\r\n'
+                + extra + b'\r\n')
+            head, marker, body = response.partition(b'\r\n\r\n')
+            self.assertTrue(marker)
+            return head, body
+
+        for _ in range(3):
+            headers, body = fetch()
+            self.assertIn(b'200', headers.split(b'\r\n', 1)[0])
+            self.assertEqual(body, data)
+
+        headers, body = fetch(b'Range: bytes=1023-9215\r\n')
+        self.assertIn(b'206', headers.split(b'\r\n', 1)[0])
+        self.assertEqual(body, data[1023:9216])
+
+        revised = bytes((x + 17) % 256 for x in data)
+        target.write_bytes(revised)
+        os.utime(target, (first_time + 60, first_time + 60))
+        headers, body = fetch()
+        self.assertIn(b'200', headers.split(b'\r\n', 1)[0])
+        self.assertEqual(body, revised)
+
     def test_etag_conditional_get(self):
         first = self.request(b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         import re
