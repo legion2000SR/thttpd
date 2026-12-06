@@ -81,6 +81,55 @@ class HTTPRegression(unittest.TestCase):
         self.assertIn(b'X-Content-Type-Options: nosniff', r)
         self.assertIn(b'Referrer-Policy: strict-origin-when-cross-origin', r)
 
+    def test_static_header_cache_isolation_and_refresh(self):
+        # Exercise repeated hits, file replacement, protocol differences and
+        # a partial response, all of which must bypass stale cache entries.
+        from email.utils import formatdate
+        import re
+        target = self.root / 'header-cache.txt'
+        target.write_bytes(b'HEADER_CACHE_ONE')
+        target.chmod(0o644)
+        first_mtime = int(time.time()) - 7200
+        os.utime(target, (first_mtime, first_mtime))
+
+        def fetch(request):
+            raw = self.request(request)
+            head, sep, body = raw.partition(b'\r\n\r\n')
+            self.assertTrue(sep)
+            return head, body
+
+        req = b'GET /header-cache.txt HTTP/1.1\r\nHost: localhost\r\n\r\n'
+        for _ in range(8):
+            head, body = fetch(req)
+            self.assertIn(b'HTTP/1.1 200', head)
+            self.assertEqual(body, b'HEADER_CACHE_ONE')
+            self.assertIn(('Last-Modified: ' + formatdate(first_mtime, usegmt=True)).encode(), head)
+            self.assertIn(b'X-Content-Type-Options: nosniff', head)
+            self.assertIn(b'Referrer-Policy: strict-origin-when-cross-origin', head)
+
+        target.write_bytes(b'HEADER_CACHE_TWO_CHANGED')
+        second_mtime = first_mtime - 3600
+        os.utime(target, (second_mtime, second_mtime))
+        head, body = fetch(req)
+        self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
+        self.assertIn(('Last-Modified: ' + formatdate(second_mtime, usegmt=True)).encode(), head)
+        self.assertIn(b'Content-Length: 24', head)
+
+        head, body = fetch(b'GET /header-cache.txt HTTP/1.0\r\n\r\n')
+        self.assertTrue(head.startswith(b'HTTP/1.0 200'), head[:100])
+        self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
+
+        head, body = fetch(
+            b'GET /header-cache.txt HTTP/1.1\r\nHost: localhost\r\n'
+            b'Range: bytes=0-3\r\n\r\n')
+        self.assertIn(b'206', head.split(b'\r\n', 1)[0])
+        self.assertIn(b'Content-Range: bytes 0-3/24', head)
+        self.assertEqual(body, b'HEAD')
+
+        head, body = fetch(req)
+        self.assertIn(b'HTTP/1.1 200', head)
+        self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
+
     def test_etag_conditional_get(self):
         first = self.request(b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         import re

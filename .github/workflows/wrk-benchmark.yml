@@ -1,0 +1,40 @@
+name: Sustained wrk nginx comparison
+
+on:
+  push:
+    paths:
+      - 'thttpd.c'
+      - 'libhttpd.c'
+      - 'fdwatch.c'
+      - 'tests/benchmark_wrk.py'
+      - '.github/workflows/wrk-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sustained:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Configure and build
+        run: autoreconf -fiv && bash ./configure && make -j2
+      - name: Build unchanged current master baseline
+        run: |
+          git worktree add /tmp/thttpd-master origin/master
+          (cd /tmp/thttpd-master && autoreconf -fiv && bash ./configure && make -j2)
+      - name: Sustained 4 KiB, 64 KiB and 1 MiB HTTP comparison
+        run: |
+          set -o pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-master/thttpd --duration 4 --rounds 2 --concurrency 30 100 500 --payload-size 4096 65536 1048576 | tee sustained-wrk.txt
+      - name: Upload benchmark data
+        uses: actions/upload-artifact@v4
+        with:
+          name: sustained-wrk-data
+          path: sustained-wrk.txt
