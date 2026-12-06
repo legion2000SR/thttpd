@@ -6,6 +6,7 @@ on:
       - 'tests/benchmark_nginx.py'
       - 'tests/benchmark_baseline.py'
       - 'thttpd.c'
+      - 'libhttpd.c'
       - 'fdwatch.c'
       - 'fdwatch.h'
       - '.github/workflows/nginx-benchmark.yml'
