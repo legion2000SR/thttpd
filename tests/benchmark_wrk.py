@@ -43,6 +43,8 @@ def wrk(port, concurrency, duration):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--rounds", type=int, default=2)
+    p.add_argument("--baseline", type=str, default=None,
+                   help="Built master binary to compare on the same runner")
     p.add_argument("--duration", type=int, default=6)
     p.add_argument("--concurrency", type=int, nargs="+", default=[30, 100, 500])
     p.add_argument("--payload-size", type=int, nargs="+", default=[4096, 65536, 1048576])
@@ -51,6 +53,8 @@ def main():
         p.error("Invalid benchmark duration, rounds or concurrency")
     if not SERVER.exists() or not shutil.which("nginx") or not shutil.which("wrk"):
         p.error("Build ./thttpd and install nginx and wrk")
+    if a.baseline and not pathlib.Path(a.baseline).is_file():
+        p.error("Baseline thttpd binary does not exist")
     data = {"settings": vars(a), "samples": []}
     with tempfile.TemporaryDirectory(prefix="thttpd-wrk-") as temp:
         root = pathlib.Path(temp)
@@ -60,17 +64,19 @@ def main():
         for size in a.payload_size:
             (www / "payload.bin").write_bytes(b"x" * size)
             for run_index in range(a.rounds):
-                order = ("thttpd", "nginx") if run_index % 2 == 0 else ("nginx", "thttpd")
+                names = ("thttpd", "baseline", "nginx") if a.baseline else ("thttpd", "nginx")
+                order = names if run_index % 2 == 0 else tuple(reversed(names))
                 for name in order:
                     port = free_port()
-                    if name == "thttpd":
+                    if name in ("thttpd", "baseline"):
                         config = root / "thttpd.conf"
                         config.write_text(
                             f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
                             "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
                             "ddos_enabled=0\nvhost=0\n"
                         )
-                        cmd = [str(SERVER), "-C", str(config), "-D"]
+                        binary = SERVER if name == "thttpd" else pathlib.Path(a.baseline)
+                        cmd = [str(binary), "-C", str(config), "-D"]
                     else:
                         prefix = root / "nginx"
                         prefix.mkdir(exist_ok=True)
@@ -111,12 +117,13 @@ def main():
                     r["rps"] for r in data["samples"]
                     if r["name"] == name and r["size"] == size and r["concurrency"] == c
                 )
-                for name in ("thttpd", "nginx")
+                for name in (("thttpd", "nginx", "baseline") if a.baseline else ("thttpd", "nginx"))
             }
-            data["medians"].append({
-                "size": size, "concurrency": c, **rates,
-                "thttpd_vs_nginx_pct": round((rates["thttpd"] / rates["nginx"] - 1) * 100, 2)
-            })
+            entry = {"size": size, "concurrency": c, **rates,
+                     "thttpd_vs_nginx_pct": round((rates["thttpd"] / rates["nginx"] - 1) * 100, 2)}
+            if a.baseline:
+                entry["thttpd_vs_master_pct"] = round((rates["thttpd"] / rates["baseline"] - 1) * 100, 2)
+            data["medians"].append(entry)
     print("SUSTAINED_BENCHMARK_RESULTS=" + json.dumps(data, separators=(",", ":")), flush=True)
 
 
