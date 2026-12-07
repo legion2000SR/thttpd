@@ -26,6 +26,7 @@ struct admin_metrics {
     uint64_t bytes_sent;
     uint64_t active;
     uint64_t peak_active;
+    uint64_t active_workers[64];
 };
 static struct admin_metrics *shared_metrics;
 static ino_t socket_inode;
@@ -43,10 +44,11 @@ int admin_metrics_shared_init(void)
     return 0;
 }
 
-void admin_metrics_accepted(void)
+void admin_metrics_accepted(int worker_slot)
 {
     uint64_t current, peak;
-    if (!shared_metrics) return;
+    if (!shared_metrics || worker_slot < 0 || worker_slot >= 64) return;
+    __atomic_fetch_add(&shared_metrics->active_workers[worker_slot], 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&shared_metrics->accepted, 1, __ATOMIC_RELAXED);
     current = __atomic_add_fetch(&shared_metrics->active, 1, __ATOMIC_RELAXED);
     peak = __atomic_load_n(&shared_metrics->peak_active, __ATOMIC_RELAXED);
@@ -56,14 +58,27 @@ void admin_metrics_accepted(void)
                                         __ATOMIC_RELAXED)) {}
 }
 
-void admin_metrics_completed(long long sent)
+void admin_metrics_completed(long long sent, int worker_slot)
 {
-    if (!shared_metrics) return;
+    if (!shared_metrics || worker_slot < 0 || worker_slot >= 64) return;
+    __atomic_fetch_sub(&shared_metrics->active_workers[worker_slot], 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&shared_metrics->completed, 1, __ATOMIC_RELAXED);
     if (sent > 0)
         __atomic_fetch_add(&shared_metrics->bytes_sent, (uint64_t)sent,
                            __ATOMIC_RELAXED);
     __atomic_fetch_sub(&shared_metrics->active, 1, __ATOMIC_RELAXED);
+}
+
+/* A crashed worker may leave live counts behind.  Only the supervisor
+ * calls reset after waitpid confirms that the worker has exited. */
+void admin_metrics_reset_worker(int slot)
+{
+    uint64_t leaked;
+    if (!shared_metrics || slot < 0 || slot >= 64) return;
+    leaked = __atomic_exchange_n(&shared_metrics->active_workers[slot], 0,
+                                 __ATOMIC_RELAXED);
+    if (leaked)
+        __atomic_fetch_sub(&shared_metrics->active, leaked, __ATOMIC_RELAXED);
 }
 
 /* An existing pathname is NEVER removed automatically: prevent taking over
