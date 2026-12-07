@@ -3590,7 +3590,14 @@ static void cgi_interpose_output(httpd_conn* hc, int rfd) {
             title);
     (void) httpd_write_fully(hc->conn_fd, buf, strlen(buf));
 
-    /* Write the saved headers. */
+    /* HEAD must not leak a body that arrived in the same read as the CGI
+     * header terminator. The remaining backend output is drained below. */
+    if (hc->method == METHOD_HEAD && br != (char*)0) {
+        size_t length = (size_t)(br - headers);
+        length += br[0] == '\r' ? 4 : 2;
+        if (length < headers_len) headers_len = length;
+    }
+    /* Write the parsed response headers (and any GET/POST body bytes). */
     (void) httpd_write_fully(hc->conn_fd, headers, headers_len);
 
     /* Echo the rest of the output. */
