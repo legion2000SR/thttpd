@@ -4,6 +4,8 @@
  * httpd_got_request() implementation, not a copied parser.
  * Header field interpretation is tested separately by black-box regression.
  */
+#include <stdio.h>
+#include <sys/stat.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
