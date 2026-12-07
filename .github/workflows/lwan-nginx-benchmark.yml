@@ -1,0 +1,48 @@
+name: Benchmark thttpd vs nginx and pinned Lwan
+
+on:
+  push:
+    paths:
+      - 'tests/benchmark_three_servers.py'
+      - '.github/workflows/lwan-nginx-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install server and benchmarking dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk git cmake pkg-config zlib1g-dev
+      - name: Build thttpd
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          bash ./configure
+          make -j2
+      - name: Build pinned Lwan in Release mode
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/lpereira/lwan.git /tmp/lwan-source
+          git -C /tmp/lwan-source checkout --detach d3f05ef65ab8f386e82fbb58b8b4ef3d8b55a90f
+          cmake -S /tmp/lwan-source -B /tmp/lwan-release -DCMAKE_BUILD_TYPE=Release -DENABLE_TLS=OFF
+          cmake --build /tmp/lwan-release --target lwan -j2
+          test -x /tmp/lwan-release/src/bin/lwan/lwan
+      - name: Syntax check comparative benchmark
+        run: python3 -m py_compile tests/benchmark_three_servers.py
+      - name: Compare 4 KiB, 64 KiB and 1 MiB at 30, 100 and 500 connections
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_three_servers.py --lwan /tmp/lwan-release/src/bin/lwan/lwan --duration 3 --rounds 2 --concurrency 30 100 500 --payload-size 4096 65536 1048576 | tee three-way-httpd.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: three-way-httpd-comparison
+          path: three-way-httpd.txt
+          if-no-files-found: warn
