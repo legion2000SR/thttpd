@@ -3796,7 +3796,9 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
     expnlen = strlen(hc->expnfilename);
 
     if (hc->method == METHOD_POST && httpd_static_only_host(hc)) {
-        httpd_send_err(hc, 403, err403title, "", err403form, hc->encodedurl);
+        httpd_send_err(hc, 403, err403title, "",
+                ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
+                hc->encodedurl);
         return -1;
     }
 
@@ -3969,7 +3971,9 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
      * than risk exposing application source code. */
     if (php_is_script_path(hc->expnfilename)) {
         if (httpd_static_only_host(hc)) {
-            httpd_send_err(hc, 403, err403title, "", err403form, hc->encodedurl);
+            httpd_send_err(hc, 403, err403title, "",
+                ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
+                hc->encodedurl);
             return -1;
         }
 #if PHP_ENABLED
@@ -3994,7 +3998,9 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
     if (hc->hs->cgi_pattern != (char*) 0 && (hc->sb.st_mode & S_IXOTH)
             && match(hc->hs->cgi_pattern, hc->expnfilename)) {
         if (httpd_static_only_host(hc)) {
-            httpd_send_err(hc, 403, err403title, "", err403form, hc->encodedurl);
+            httpd_send_err(hc, 403, err403title, "",
+                ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
+                hc->encodedurl);
             return -1;
         }
         return cgi(hc);
