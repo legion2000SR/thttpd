@@ -5,7 +5,31 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
-2026-12-07  Stage 2 administration work (draft PR #47; not yet merged)
+2026-12-07  Adaptive 64 KiB response performance (development PR #48)
+  - On Linux, attempt nonblocking first-request processing after accept
+    only for the first connection in a batch and a solitary active socket.
+    Preserve the level-triggered epoll fallback for delayed or partial input.
+  - Restrict the eager 64 KiB mmap/writev path to a solitary connection,
+    maintaining event-loop fairness when many connections are active.
+  - Add regression coverage for clients whose first HTTP headers arrive
+    after accept or in fragments.
+  - Compare old/new thttpd and Nginx using repeatable, alternating GitHub
+    Actions A/B tests. Shared-runner throughput measurements vary; release
+    claims must not rely on a single winning sample.
+
+2026-12-07  Native full-configuration generation reload (development branch)
+  - Introduce a stable master outside HTTP-worker chroot. The master handles
+    thttpd -s reload by spawning a fresh, complete configuration generation.
+  - Start replacement listeners and worker pools, verify event-loop readiness,
+    then SIGUSR1-drain the old generation while preserving active requests.
+  - Reject failed candidates without disturbing the active server.
+  - Support same-port listener handoff through SO_REUSEPORT and a stable PID.
+  - Add native reload HTTP integration tests for ports, document roots,
+    workers, same-port handoff and invalid-config rollback.
+  - Measure the new supervised daemon mode directly against Nginx and Apache;
+    CI benchmark data is indicative, not a deployment capacity guarantee.
+
+2026-12-07  Stage 2 administration work (merged PR #47)
   - Add opt-in same-UID Unix-domain aggregate monitoring with shared
     atomic counters and worker-crash active-count reconciliation.
   - Add built-in `thttpd -s reload` with secure PID-file checks.

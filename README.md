@@ -2,7 +2,29 @@
 
 ## December 2026 improvements
 
-## Stage 2 administration features (in development)
+### Adaptive static response fast path (PR #48, unmerged)
+
+On Linux, a solitary nonblocking HTTP connection can speculatively consume
+its request immediately after accept when bytes are available, avoiding a
+separate epoll wakeup. If the request is incomplete or no bytes are ready,
+ordinary level-triggered read notifications continue handling it safely.
+Only the first socket in an accept batch is eligible, preserving fairness.
+
+For complete, unthrottled **64 KiB** mmap-backed responses, thttpd also
+attempts an immediate `writev()` when only one connection is active;
+multiple active connections use the regular event-loop send path. Other
+response sizes, ranges, throttling policies and sendfile transfers retain
+their existing handling. The optimisations do not bypass any request,
+filesystem or security validation.
+
+The `Paired adaptive 64 KiB fastpath A/B` GitHub Actions workflow compares
+the current branch against the pre-optimisation code and Nginx on the same
+runner with repeated 1–100 connection tests. Its published benchmark values
+are indicative and vary with runner conditions. Use
+`python3 tests/test_http_regression.py` to verify complete, partial,
+slow-reader and fragmented-request behaviour.
+
+## Stage 2 administration features (merged PR #47)
 
 ### Private aggregate metrics
 
@@ -20,46 +42,47 @@ The socket path is interpreted **inside the chroot** when chroot is enabled.
 Create its directory and grant the unprivileged worker permission to bind the
 socket. With `workers=1`, enabling metrics starts a small supervisor process.
 
-### Native SIGHUP configuration reload
+### Native full-configuration reload
 
-Reload the running thttpd supervisor with exactly this command:
+With an absolute `pidfile=/run/thttpd.pid` configured, the built-in master
+process accepts the standard management command:
 
 ```sh
 thttpd -s reload
 ```
 
-This sends SIGHUP internally. No manual `kill`, Python script, external
-controller, separate service or additional command arguments are needed.
+No external reload script is required. The stable master remains outside the
+worker chroot, while every HTTP-serving generation drops privileges and
+configures its own listeners. On reload, the master starts a **new generation
+using the entire configuration file**. Only after a new HTTP worker reports
+event-loop readiness does the master signal the previous generation to stop
+accepting and drain active connections. If the candidate fails to start or
+validate, the old server keeps running. The master keeps a stable PID through
+the handover, including when the configuration changes ports, document root
+or worker count. This also handles configuration files atomically replaced by
+deployment tools because each new generation reads its configuration afresh.
 
-Configure an **absolute** `pidfile=/run/thttpd.pid` in the normal
-`/etc/thttpd/thttpd.conf`, or in `./thttpd.conf` when using a
-local configuration. The running daemon must have successfully created that
-PID file on startup. The command checks PID-file ownership, permissions and
-syntax and reports when the signal was sent; this is not an acknowledgment
-that the new configuration was accepted. Check server logs for the outcome.
+The command reads the configured PID file from the standard
+`/etc/thttpd/thttpd.conf`, or `./thttpd.conf` if the former is absent.
+The CLI reports that the reload signal was delivered, not that the new
+configuration was accepted; inspect the daemon logs to confirm handover.
 
-The native, live-safe changes are currently `log_format` (`combined` or
-`json`) and `stats_format` (`text` or `json`). SIGHUP also reopens
-access log files as before. Comments and whitespace can be edited freely.
+**Deployment constraints:** The new listener generation uses Linux
+`SO_REUSEPORT` to allow old and new listeners to coexist briefly. During
+the handover, requests can reach either generation, so this is not an
+instantaneous all-request policy change. It requires a valid PID file,
+Linux support, sufficient process and file-descriptor limits, and a master
+account with permission to bind the newly configured listeners and prepare
+new worker identities/chroots. The master does not handle HTTP traffic.
+The optional TLS frontend is a separate process and is not reconfigured
+by HTTP daemon reload.
 
-For safety, a change to any other directive (including ports, document
-roots, permissions, CGI/PHP, vhost maps, worker count, DDoS limits,
-TLS settings, or socket paths) causes the reload to be **rejected**.
-The old configuration stays active. This intentionally avoids half-applied
-security settings or attempts to escape an already established chroot.
-The daemon keeps a read-only descriptor for the original configuration
-**file**, not its parent directory, across chroot and privilege drop.
-This preserves filesystem isolation. Native SIGHUP reload reads in-place
-edits to that inode. Editors that atomically replace the file via rename
-create a new inode; use a controlled restart in that case. The file must
-remain a regular, non-group/world-writable file.
+The old in-worker SIGHUP parser still permits safe log/stats changes in
+standalone mode without the generation master. The standard managed
+`thttpd -s reload` path uses whole-configuration worker replacement.
 
-Use the existing service manager or a controlled restart to apply the
-immutable settings. A fully atomic all-setting in-process replacement
-across privilege boundaries is not supported.
-
-The `reuse_port` option remains available for external Linux process
-orchestrators, but is not required for native SIGHUP configuration reload.
+Run `python3 tests/test_full_reload.py` to exercise port, document-root,
+worker-count and same-port reloads, plus invalid-candidate rollback.
 
 Access logs can use newline-delimited JSON instead of combined format by setting
 `log_format=json`. This adds an epoch timestamp, client address, host, method,

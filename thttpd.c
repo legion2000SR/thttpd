@@ -67,6 +67,7 @@
 
 #include "admin_metrics.h"
 #include "native_reload.h"
+#include "generation_supervisor.h"
 #include "server_control.h"
 #include "fdwatch.h"
 #include "libhttpd.h"
@@ -381,6 +382,12 @@ static void supervisor_handle_hup(int sig) { (void)sig; supervisor_hup = 1; }
 static int structured_stats = 0;
 static int reuse_port_enabled = 0;
 static char* metrics_socket;
+static char* metrics_publish_path;
+static volatile sig_atomic_t metrics_publish_requested;
+static void supervisor_metrics_publish(int sig) {
+    (void)sig;
+    metrics_publish_requested = 1;
+}
 static int metrics_fd = -1;
 static int static_only_vhost_count = 0;
 static void supervisor_usr2(int sig) { (void)sig; supervisor_stats = 1; }
@@ -717,6 +724,7 @@ int main(int argc, char** argv) {
     httpd_sockaddr sa6;
     int gotv4, gotv6;
     struct timeval tv;
+    int generation_ready_fd = -1;
 
     /* Management mode must not parse or launch a new server instance.
      * Exactly this interface is supported: thttpd -s reload. */
@@ -771,6 +779,12 @@ int main(int argc, char** argv) {
                listen_protocol == 4 ? "ipv4" : listen_protocol == 6 ? "ipv6" : "both", worker_count, do_chroot, user);
         return 0;
     }
+
+    /* The stable reload master remains outside chroot, while each generation
+     * starts from the complete configuration and drops privileges. */
+    generation_ready_fd = generation_master_start(
+            argc, argv, process_executable, loaded_config, pidfile, debug);
+    if (generation_ready_fd >= 0) debug = 1; /* Already supervised; no daemon(). */
 
     /* Pin the configuration directory and baseline before chroot and
      * privilege drop so native reload can read atomically replaced files. */
@@ -981,8 +995,8 @@ int main(int argc, char** argv) {
 #endif /* HAVE_SETSID */
     }
 
-    if (pidfile != (char*) 0) {
-        /* Write the PID file. */
+    if (pidfile != (char*) 0 && generation_ready_fd < 0) {
+        /* Standalone mode only: generations use the stable master PID. */
         FILE* pidfp = fopen(pidfile, "w");
         if (pidfp == (FILE*) 0) {
             syslog(LOG_CRIT, "%.80s - %m", pidfile);
@@ -1097,7 +1111,7 @@ int main(int argc, char** argv) {
     tmr_init();
 
     httpd_set_structured_logs(structured_access_logs);
-    httpd_set_reuse_port(reuse_port_enabled);
+    httpd_set_reuse_port(reuse_port_enabled || generation_ready_fd >= 0);
 
     /* Initialize the HTTP layer.  Got to do this before giving up root,
      ** so that we can bind to a privileged port.
@@ -1195,6 +1209,18 @@ int main(int argc, char** argv) {
     /* Monitoring is off unless explicitly enabled. With one worker, an
      * opted-in metrics socket also enables a small unprivileged supervisor. */
     if (metrics_socket) {
+        if (generation_ready_fd >= 0) {
+            char alias[108];
+            int n;
+            metrics_publish_path = metrics_socket;
+            n = snprintf(alias, sizeof(alias), "%s.gen.%ld",
+                         metrics_socket, (long)getpid());
+            if (n < 0 || n >= (int)sizeof(alias)) {
+                syslog(LOG_CRIT, "metrics_socket too long for generation handoff");
+                exit(1);
+            }
+            metrics_socket = e_strdup(alias);
+        }
         if (admin_metrics_shared_init() < 0) {
             perror("metrics shared counters");
             exit(1);
@@ -1231,6 +1257,9 @@ int main(int argc, char** argv) {
             ++alive;
         }
         if (i == worker_count || supervisor_stop) {
+            /* Only actual HTTP workers can report event-loop readiness. */
+            generation_worker_supervisor_close(generation_ready_fd);
+            generation_ready_fd = -1;
             int status, shutting_down = supervisor_stop;
             int graceful_notified = 0;
             time_t restart_window = time(NULL);
@@ -1242,10 +1271,25 @@ int main(int argc, char** argv) {
             signal(SIGCHLD, SIG_DFL);
             signal(SIGALRM, SIG_IGN);
             signal(SIGUSR2, supervisor_usr2);
+            if (metrics_publish_path)
+                signal(SIGWINCH, supervisor_metrics_publish);
             /* Supervisor retains listeners for crash-restarted workers. */
             while (alive > 0) {
                 pid_t done;
                 if (supervisor_stop && !shutting_down) shutting_down = 1;
+                if (metrics_publish_requested) {
+                    metrics_publish_requested = 0;
+                    if (metrics_publish_path && metrics_fd >= 0) {
+                        if (rename(metrics_socket, metrics_publish_path) == 0) {
+                            /* Cleanup checks the original socket inode, so
+                             * old generations cannot unlink our replacement. */
+                            metrics_socket = metrics_publish_path;
+                            metrics_publish_path = (char*)0;
+                            syslog(LOG_NOTICE, "published new generation metrics socket");
+                        } else
+                            syslog(LOG_ERR, "could not publish generation metrics socket: %m");
+                    }
+                }
                 if (supervisor_hup) {
                     int new_access = structured_access_logs;
                     int new_stats = structured_stats;
@@ -1377,6 +1421,11 @@ worker_event_loop: ;
         syslog(LOG_CRIT, "cannot create log rotation timer");
         exit(1);
     }
+
+    /* The parent may now safely replace an old generation. Do this only
+     * after listeners and the event-loop descriptor tables exist. */
+    generation_worker_ready(generation_ready_fd);
+    generation_ready_fd = -1;
 
     /* Main loop. */
     (void) gettimeofday(&tv, (struct timezone*) 0);
@@ -2414,6 +2463,19 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         admin_metrics_accepted(worker_slot);
         if (num_connects > stats_simultaneous)
             stats_simultaneous = num_connects;
+
+#if defined(__linux__)
+        /* When exactly one nonblocking socket is active, the request may
+         * already be waiting in the receive queue. Try parsing it now to
+         * save another epoll wakeup. EAGAIN is harmless: the fd is already
+         * registered for level-triggered readability. Cap speculation at
+         * one socket per accept batch to preserve fairness under load.
+         * Account for the connection before reading because a complete
+         * response may synchronously close and release its connection. */
+        if (accepted == 1 && num_connects == 1 &&
+            c->hc->accepted_nonblocking)
+            handle_read(c, tvP);
+#endif
     }
 }
 
@@ -2581,7 +2643,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-#if defined(__linux__) && defined(TCP_CORK)
+ #if defined(__linux__) && defined(TCP_CORK)
     /* Match the original socket setting for large sendfile transfers.
      * Inherited TCP_NODELAY helps mapped files, but sendfile uses TCP_CORK
      * to coalesce headers with the file body. Turn NODELAY back off for
@@ -2619,12 +2681,20 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
                           (char*) &on, sizeof(on));
     }
 #ifdef __linux__
-    /* Try the immediate header/body writes before modifying epoll interest.
-     * Completed responses need no EPOLL_CTL_MOD; pending ones will register
-     * EPOLLOUT after the bounded attempt. The socket remains nonblocking. */
-    if (hc->sendfile_fd >= 0 && c->max_limit == THROTTLE_NOLIMIT) {
+    /* Only speculate on the 64 KiB writev fast path when this worker
+     * has one active connection. At higher concurrency, spending time on
+     * an eager 64 KiB write can delay other ready sockets and accepts.
+     * Those requests use the existing fair FDW_WRITE dispatch unchanged.
+     * All sendfile response sizes retain their original eager path.
+     * A partial write/EAGAIN still falls back to normal writable events. */
+    if (c->max_limit == THROTTLE_NOLIMIT &&
+        (hc->sendfile_fd >= 0 ||
+         (num_connects == 1 && hc->sendfile_fd < 0 &&
+          hc->file_address != (char*)0 &&
+          c->end_byte_index - c->next_byte_index == (off_t)65536))) {
         handle_send(c, tvP);
-        if (c->conn_state == CNST_SENDING && hc->responselen == 0)
+        if (hc->sendfile_fd >= 0 && c->conn_state == CNST_SENDING &&
+            hc->responselen == 0)
             handle_send(c, tvP);
     }
 #endif

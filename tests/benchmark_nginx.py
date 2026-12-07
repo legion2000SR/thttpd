@@ -113,6 +113,7 @@ def main():
                       f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
                       "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
                       "ddos_enabled=0\nvhost=0\nlogfile=/dev/null\n"
+                      f"pidfile={root / 'thttpd.pid'}\n"
                   )
                   command = [str(SERVER), "-C", str(config), "-D"]
               else:
