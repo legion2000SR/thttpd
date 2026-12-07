@@ -244,6 +244,9 @@ static int numthrottles, maxthrottles;
 #ifndef THTTPD_KEEPALIVE_MAX_REQUESTS
 #define THTTPD_KEEPALIVE_MAX_REQUESTS 100
 #endif
+#ifndef THTTPD_KEEPALIVE_IDLE_SECONDS
+#define THTTPD_KEEPALIVE_IDLE_SECONDS 5
+#endif
 
 typedef struct {
     int conn_state;
@@ -409,9 +412,6 @@ static void ddos_release(httpd_conn* hc) {
 #define CNST_PAUSING 3
 #define CNST_LINGERING 4
 
-#ifndef THTTPD_KEEPALIVE_IDLE_SECONDS
-#define THTTPD_KEEPALIVE_IDLE_SECONDS 5
-#endif
 #if THTTPD_KEEPALIVE_MAX_REQUESTS < 1 || THTTPD_KEEPALIVE_IDLE_SECONDS < 1
 #error "HTTP/1.1 keep-alive limits must be positive"
 #endif
