@@ -28,8 +28,11 @@ generation** rather than changing state inside a chrooted process. Enable
 SO_REUSEPORT listeners only when socket creators have the same effective
 UID. Both generations must listen on the same port, protocol and loopback
 host. Assign **different** `metrics_socket` paths and PID files to the old
-and new configurations. Run the controller as root or the configured worker
-user, using a binary that both configurations can execute:
+and new configurations. The controller supports `ipv4`, `ipv6` and `both`
+protocols, probing each configured address family. It defaults to the
+127.0.0.1 and ::1 loopback addresses; use `--health-ipv4` and
+`--health-ipv6` when binding a non-loopback address. Run the controller
+as root or the effective daemon account, using an executable binary:
 
 ```sh
 python3 tools/rolling_reload.py \\
@@ -50,9 +53,11 @@ running; it is never killed as a supposed rollback.
 This is a **rolling reload**, not a single atomic cutover of all concurrent
 requests. During overlap, either generation can serve traffic. Never use
 it for changes requiring an instantaneous security-policy flip. It currently
-supports explicit IPv4 loopback listeners; public and multi-address
-listeners require additional handoff validation. It requires Linux and a
-runtime environment allowing the controller to start the replacement.
+supports same-port listeners on Linux with explicit local health addresses.
+A replacement must bind every requested address family or startup fails.
+During the handoff the configured port and listener hostname cannot change.
+It requires a runtime environment allowing the controller to start the
+replacement.
 Use external orchestration for alternate topologies.
 
 
