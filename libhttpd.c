@@ -697,7 +697,8 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
                     % THTTPD_HOT_HEADER_SLOTS);
     hot = &headers[slot];
 
-    if ((status != 200 && status != 206) || length < 0)
+    if ((status != 200 && status != 206) || length < 0 ||
+        !hc->keepalive_static_response)
         hc->keep_alive = 0;
     hc->status = status;
     hc->bytes_to_send = length;
@@ -2017,6 +2018,7 @@ void httpd_reset_request(httpd_conn* hc) {
     hc->first_byte_index = 0;
     hc->last_byte_index = -1;
     hc->keep_alive = 0;
+    hc->keepalive_static_response = 0;
     hc->should_linger = 0;
     hc->file_address = (char*) 0;
     hc->sendfile_fd = -1;
@@ -4148,6 +4150,7 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
         }
     }
     if (hc->method == METHOD_HEAD) {
+        hc->keepalive_static_response = 1;
         send_mime(hc, 200, ok200title, hc->encodings, "", hc->type,
                 hc->sb.st_size, hc->sb.st_mtime);
     } else if (!hc->if_none_match && hc->if_modified_since != (time_t) - 1
@@ -4161,6 +4164,7 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
                     hc->encodedurl);
             return -1;
         }
+        hc->keepalive_static_response = 1;
         send_mime(hc, 200, ok200title, hc->encodings, "", hc->type,
                 hc->sb.st_size, hc->sb.st_mtime);
     }
