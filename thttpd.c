@@ -2755,8 +2755,15 @@ static void clear_connection(connecttab* c, struct timeval* tvP) {
 
 static void really_clear_connection(connecttab* c, struct timeval* tvP) {
     stats_bytes += c->hc->bytes_sent;
-    if (c->conn_state != CNST_PAUSING)
-        fdwatch_del_fd(c->hc->conn_fd);
+    if (c->conn_state != CNST_PAUSING) {
+        /* A CGI child might still hold a fork-inherited socket. In that
+         * case EPOLL_CTL_DEL is required before close; otherwise the
+         * kernel removes the registration automatically on final close. */
+        if (hs != (httpd_server*) 0 && hs->cgi_count == 0)
+            fdwatch_retire_closing_fd(c->hc->conn_fd);
+        else
+            fdwatch_del_fd(c->hc->conn_fd);
+    }
 #if DDOS_ENABLED
     ddos_release(c->hc);
 #endif
