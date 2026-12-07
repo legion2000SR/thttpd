@@ -13,6 +13,22 @@ permissions:
   contents: read
 
 jobs:
+  hardened-systemd:
+    name: Hardened systemd deployment smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin
+      - name: Build daemon
+        run: |
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Start hardened systemd unit, fetch static content and stop
+        run: sudo bash tests/test_hardened_systemd.sh
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
