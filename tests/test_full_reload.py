@@ -110,10 +110,13 @@ class NativeFullReload(unittest.TestCase):
         if self.proc.poll() is None:
             self.proc.terminate()
         try:
-            self.proc.communicate(timeout=5)
+            self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.proc.kill()
-            self.proc.communicate()
+            self.proc.wait(timeout=5)
+        # Descendants may temporarily inherit the stderr descriptor; do
+        # not block on communicate() after the master has exited.
+        self.proc.stderr.close()
 
     def reload(self):
         result = subprocess.run(
