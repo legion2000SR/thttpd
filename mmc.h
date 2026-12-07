@@ -41,9 +41,9 @@ void* mmc_map( char* filename, struct stat* sbP, struct timeval* nowP );
 void mmc_unmap( void* addr, struct stat* sbP, struct timeval* nowP );
 
 #ifdef __linux__
-/* Duplicate a bounded, validated backing descriptor for large static files.
- * Returns -1 if not cached; the caller may open and validate normally. */
-int mmc_dup_cached_fd(void* addr, struct stat* sbP);
+/* Borrow a validated large-file descriptor while the caller holds the map.
+ * Never close the returned fd; mmc_unmap() releases the map reference. */
+int mmc_get_cached_fd(void* addr, struct stat* sbP);
 #endif
 
 /* Clean up the mmc package, freeing any unused storage.
