@@ -37,9 +37,12 @@ roots, permissions, CGI/PHP, vhost maps, worker count, DDoS limits,
 TLS settings, or socket paths) causes the reload to be **rejected**.
 The old configuration stays active. This intentionally avoids half-applied
 security settings or attempts to escape an already established chroot.
-The server retains a read-only handle to the original configuration
-directory so an atomically replaced file can be read after chroot;
-symlinked replacements and group/world-writable config files are rejected.
+The daemon keeps a read-only descriptor for the original configuration
+**file**, not its parent directory, across chroot and privilege drop.
+This preserves filesystem isolation. Native SIGHUP reload reads in-place
+edits to that inode. Editors that atomically replace the file via rename
+create a new inode; use a controlled restart in that case. The file must
+remain a regular, non-group/world-writable file.
 
 Use the existing service manager or a controlled restart to apply the
 immutable settings. A fully atomic all-setting in-process replacement
