@@ -373,6 +373,7 @@ static void usage(void);
 static void read_config(char* filename);
 static void load_default_config(void);
 static void validate_config(void);
+static int structured_access_logs = 0;
 static int check_config_only = 0;
 static const char* loaded_config = (const char*) 0;
 static void value_required(char* name, char* value);
@@ -1058,6 +1059,8 @@ int main(int argc, char** argv) {
 
     /* Initialize the timer package. */
     tmr_init();
+
+    httpd_set_structured_logs(structured_access_logs);
 
     /* Initialize the HTTP layer.  Got to do this before giving up root,
      ** so that we can bind to a privileged port.
@@ -1755,6 +1758,15 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "host") == 0) {
                 value_required(name, value);
                 hostname = e_strdup(value);
+            } else if (strcasecmp(name, "log_format") == 0) {
+                value_required(name, value);
+                if (strcasecmp(value, "combined") == 0) structured_access_logs = 0;
+                else if (strcasecmp(value, "json") == 0) structured_access_logs = 1;
+                else {
+                    fprintf(stderr, "%s:%lu: invalid log_format '%s' (combined|json)\n",
+                            filename, config_line, value);
+                    exit(1);
+                }
             } else if (strcasecmp(name, "logfile") == 0) {
                 value_required(name, value);
                 logfile = e_strdup(value);
