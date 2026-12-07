@@ -2302,9 +2302,15 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
-    /* Disable Nagle after request dispatch, so CGI children do not
-     ** inherit the setting before their sockets are established.
-     */
+    /* For a full, unthrottled Linux sendfile response, TCP_CORK below
+     * already coalesces the headers and body. Avoid an unnecessary
+     * TCP_NODELAY setsockopt() on this hot path. Keep the original option
+     * for CGI, ranges, throttled responses and small static files. */
+#if defined(__linux__) && defined(TCP_CORK)
+    if (hc->file_address == (char*) 0 ||
+        hc->sb.st_size < THTTPD_SENDFILE_THRESHOLD ||
+        hc->got_range || c->max_limit != THROTTLE_NOLIMIT)
+#endif
     {
         int on = 1;
         (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
