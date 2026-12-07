@@ -70,7 +70,7 @@ class WordPressMariaDB(unittest.TestCase):
 
         # Downloads from WordPress.org; WP-CLI performs its normal checksum
         # verification. The release version is explicit for reproducibility.
-        cls.wp("core", "download", "--version=" + WP_VERSION, "--skip-content")
+        cls.wp("core", "download", "--version=" + WP_VERSION)
         cls.wp("config", "create", "--dbname=" + DB_NAME,
                "--dbuser=" + DB_USER, "--dbpass=" + DB_PASSWORD,
                "--dbhost=" + DB_HOST)
@@ -184,7 +184,12 @@ class WordPressMariaDB(unittest.TestCase):
             connection.request(method, path, body=body, headers=h)
             response = connection.getresponse()
             content = response.read()
-            return response.status, dict(response.getheaders()), content
+            response_headers = dict(response.getheaders())
+            response_headers["Set-Cookie"] = " | ".join(
+                value for key, value in response.getheaders()
+                if key.lower() == "set-cookie"
+            )
+            return response.status, response_headers, content
         finally:
             connection.close()
 
