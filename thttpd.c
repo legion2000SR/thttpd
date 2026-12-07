@@ -210,7 +210,11 @@ static char* hostname;
 static char* pidfile;
 static int worker_count = 1;
 static volatile sig_atomic_t supervisor_stop = 0;
-static void supervisor_signal(int sig) { (void)sig; supervisor_stop = 1; }
+static volatile sig_atomic_t supervisor_graceful = 0;
+static void supervisor_signal(int sig) {
+    if (sig == SIGUSR1) supervisor_graceful = 1;
+    supervisor_stop = 1;
+}
 static char* user;
 static char* charset;
 static char* p3p;
@@ -484,18 +488,8 @@ static void handle_hup(int sig) {
 static void handle_usr1(int sig) {
     /* Don't need to set up the handler again, since it's a one-shot. */
 
-    if (num_connects == 0) {
-        /* If there are no active connections we want to exit immediately
-         ** here.  Not only is it faster, but without any connections the
-         ** main loop won't wake up until the next new connection.
-         */
-        shut_down();
-        syslog(LOG_NOTICE, "exiting");
-        closelog();
-        exit(0);
-    }
-
-    /* Otherwise, just set a flag that we got the signal. */
+    /* Defer listener removal and shutdown until the event loop.
+     * close(), syslog() and exit() are unsafe in a signal handler. */
     got_usr1 = 1;
 
     /* Don't need to restore old errno, since we didn't do any syscalls. */
@@ -1185,6 +1179,7 @@ int main(int argc, char** argv) {
         }
         if (i == worker_count || supervisor_stop) {
             int status, shutting_down = supervisor_stop;
+            int graceful_notified = 0;
             time_t restart_window = time(NULL);
             unsigned int restarts = 0;
             signal(SIGTERM, supervisor_signal);
@@ -1203,8 +1198,16 @@ int main(int argc, char** argv) {
                         if (children[i] > 0) (void)kill(children[i], SIGUSR2);
                 }
                 if (shutting_down) {
-                    for (i = 0; i < worker_count; ++i)
-                        if (children[i] > 0) kill(children[i], SIGTERM);
+                    if (supervisor_graceful) {
+                        if (!graceful_notified) {
+                            for (i = 0; i < worker_count; ++i)
+                                if (children[i] > 0) (void)kill(children[i], SIGUSR1);
+                            graceful_notified = 1;
+                        }
+                    } else {
+                        for (i = 0; i < worker_count; ++i)
+                            if (children[i] > 0) (void)kill(children[i], SIGTERM);
+                    }
                 }
                 done = waitpid(-1, &status, WNOHANG);
                 if (done == 0) {
@@ -1261,7 +1264,7 @@ int main(int argc, char** argv) {
             }
             free(children);
             closelog();
-            exit(shutting_down ? 1 : 0);
+            exit(shutting_down && !supervisor_graceful ? 1 : 0);
         }
         /* Workers enter their event loop here; restarted workers join here too. */
 worker_event_loop: ;
@@ -1304,6 +1307,18 @@ worker_event_loop: ;
     /* Main loop. */
     (void) gettimeofday(&tv, (struct timezone*) 0);
     while ((!terminate) || num_connects > 0) {
+        if (got_usr1 && !terminate) {
+            terminate = 1;
+            if (hs != (httpd_server*) 0) {
+                if (hs->listen4_fd != -1)
+                    fdwatch_del_fd(hs->listen4_fd);
+                if (hs->listen6_fd != -1)
+                    fdwatch_del_fd(hs->listen6_fd);
+                httpd_unlisten(hs);
+            }
+        }
+        if (terminate && num_connects == 0)
+            break;
         if (got_usr2) {
             got_usr2 = 0;
             logstats((struct timeval*) 0);
@@ -1370,16 +1385,6 @@ worker_event_loop: ;
         }
         tmr_run(&tv);
 
-        if (got_usr1 && !terminate) {
-            terminate = 1;
-            if (hs != (httpd_server*) 0) {
-                if (hs->listen4_fd != -1)
-                    fdwatch_del_fd(hs->listen4_fd);
-                if (hs->listen6_fd != -1)
-                    fdwatch_del_fd(hs->listen6_fd);
-                httpd_unlisten(hs);
-            }
-        }
     }
 
     /* The main loop terminated. */
