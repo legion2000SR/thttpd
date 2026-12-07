@@ -41,8 +41,20 @@
 #include <sys/uio.h>
 #ifdef __linux__
 #include <sys/sendfile.h>
+#include <sys/socket.h>
 #endif
 #include <netinet/tcp.h>
+
+/* Linux MSG_MORE queues short headers for the following sendfile() body
+ * without per-connection TCP_CORK setsockopt() calls. Keep the old cork
+ * path available for portability and paired throughput comparisons. */
+#ifndef THTTPD_USE_MSG_MORE_HEADERS
+#if defined(__linux__) && defined(MSG_MORE)
+#define THTTPD_USE_MSG_MORE_HEADERS 1
+#else
+#define THTTPD_USE_MSG_MORE_HEADERS 0
+#endif
+#endif
 
 #include <errno.h>
 #ifdef HAVE_FCNTL_H
@@ -2369,7 +2381,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-#if defined(__linux__) && defined(TCP_CORK)
+#if defined(__linux__) && defined(TCP_CORK) && !THTTPD_USE_MSG_MORE_HEADERS
     /* For a full, unthrottled sendfile response, hold the short headers
      * until the first file-body packet. Release the cork on every close
      * path, including errors and lingering-close transitions. */
@@ -2451,9 +2463,19 @@ send_more:
                    MIN(c->end_byte_index - c->next_byte_index, max_bytes));
     } else {
 #ifdef __linux__
-        /* Keep the body untouched so the next writable event can sendfile it. */
+        /* Avoid an extra setsockopt(TCP_CORK) pair per large static
+         * response. MSG_MORE batches these headers with the following
+         * sendfile() body. Keep the old write path for ranges, throttling
+         * and kernels without MSG_MORE. */
         if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD && c->end_byte_index > c->next_byte_index) {
-            sz = write(hc->conn_fd, hc->response, hc->responselen);
+#if THTTPD_USE_MSG_MORE_HEADERS
+            if (hc->sendfile_fd >= 0 && !hc->got_range &&
+                c->max_limit == THROTTLE_NOLIMIT)
+                sz = send(hc->conn_fd, hc->response, hc->responselen,
+                          MSG_MORE);
+            else
+#endif
+                sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else
 #endif
         {
@@ -2724,7 +2746,7 @@ static void finish_connection(connecttab* c, struct timeval* tvP) {
 static void clear_connection(connecttab* c, struct timeval* tvP) {
     ClientData client_data;
 
-#if defined(__linux__) && defined(TCP_CORK)
+#if defined(__linux__) && defined(TCP_CORK) && !THTTPD_USE_MSG_MORE_HEADERS
     /* Uncork before shutdown or close, even if sendfile failed. */
     if (c->tcp_corked) {
         int off = 0;
