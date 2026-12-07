@@ -207,6 +207,8 @@ int httpd_set_vhost_default(const char* directory);
 
 /* Optional newline-delimited JSON access records (default: combined). */
 void httpd_set_structured_logs(int enabled);
+/* Enable kernel-controlled same-UID rolling listener handoff. */
+void httpd_set_reuse_port(int enabled);
 
 /* Change the log file. */
 void httpd_set_logfp( httpd_server* hs, FILE* logfp );
