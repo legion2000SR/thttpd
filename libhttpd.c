@@ -2141,6 +2141,12 @@ static int httpd_connection_token(const char* value, const char* token) {
     return 0;
 }
 
+static int persistent_connections_enabled = 1;
+
+void httpd_set_keepalive_enabled(int enabled) {
+    persistent_connections_enabled = (enabled != 0);
+}
+
 int httpd_parse_request(httpd_conn* hc) {
     char* buf;
     char* method_str;
@@ -2200,7 +2206,7 @@ int httpd_parse_request(httpd_conn* hc) {
     hc->one_one = strcmp(protocol, "HTTP/1.1") == 0;
     hc->protocol = protocol;
     /* Persistent connections are the HTTP/1.1 default; HTTP/1.0 closes. */
-    hc->keep_alive = hc->one_one;
+    hc->keep_alive = hc->one_one && persistent_connections_enabled;
 
     /* Check for HTTP/1.1 absolute URL. */
     if (strncasecmp(url, "http://", 7) == 0) {
