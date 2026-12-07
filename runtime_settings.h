@@ -30,6 +30,8 @@ extern int cfg_php_enabled;
 extern const char * cfg_php_fpm_socket;
 extern int cfg_php_max_request_seconds;
 extern unsigned long cfg_php_max_request_body_bytes;
+extern int cfg_wordpress_rewrite;
+extern const char *cfg_php_fpm_document_root;
 #define DDOS_MAX_CONNECTIONS_PER_IP cfg_ddos_max_connections_per_ip
 #define DDOS_MAX_REQUESTS_PER_MINUTE cfg_ddos_max_requests_per_minute
 #define DDOS_MAX_TOTAL_CONNECTIONS cfg_ddos_max_total_connections
@@ -44,6 +46,7 @@ extern unsigned long cfg_php_max_request_body_bytes;
 #define PHP_FPM_SOCKET cfg_php_fpm_socket
 #define PHP_MAX_REQUEST_SECONDS cfg_php_max_request_seconds
 #define PHP_MAX_REQUEST_BODY_BYTES cfg_php_max_request_body_bytes
+#define PHP_FPM_DOCUMENT_ROOT cfg_php_fpm_document_root
 #ifdef THTTPD_SETTINGS_DEFINE
 int cfg_ddos_enabled = 1;
 int cfg_ddos_max_connections_per_ip = 20;
@@ -64,6 +67,8 @@ int cfg_php_enabled = 1;
 const char * cfg_php_fpm_socket = "/run/php/php-fpm.sock";
 int cfg_php_max_request_seconds = 30;
 unsigned long cfg_php_max_request_body_bytes = 16777216UL;
+int cfg_wordpress_rewrite = 0;
+const char *cfg_php_fpm_document_root = "";
 /* Unknown settings are left to the legacy daemon parser; this parser handles
  * only shared security/PHP settings and rejects invalid values. */
 static int runtime_setting(const char *key, const char *value) {
@@ -89,6 +94,21 @@ static int runtime_setting(const char *key, const char *value) {
     if (!strcmp(key, "php_fpm_socket")) { if (strlen(value) >= 108) return -1; cfg_php_fpm_socket = strdup(value); return cfg_php_fpm_socket ? 1 : -1; }
     if (!strcmp(key, "php_max_request_seconds")) { if (errno || !end || *end || n > 2147483647ULL) return -1; cfg_php_max_request_seconds = (int)n; return 1; }
     if (!strcmp(key, "php_max_request_body_bytes")) { if (errno || !end || *end || n > ULONG_MAX) return -1; cfg_php_max_request_body_bytes = (unsigned long)n; return 1; }
+    if (!strcmp(key, "wordpress_rewrite")) { if (errno || !end || *end || n > 1) return -1; cfg_wordpress_rewrite = (int)n; return 1; }
+    if (!strcmp(key, "php_fpm_document_root")) {
+        /* External FPM sees the original filesystem, not the HTTP chroot. */
+        size_t i, len = strlen(value);
+        if (len < 2 || len >= 4096 || value[0] != '/' || value[len - 1] == '/') return -1;
+        for (i = 1; i < len; ++i) {
+            if ((unsigned char)value[i] < 0x20 || (unsigned char)value[i] == 0x7f) return -1;
+            if (value[i] == '/' && value[i-1] == '/') return -1;
+            if (value[i] == '.' && (i == 1 || value[i - 1] == '/') &&
+                (value[i+1] == '/' || value[i+1] == '\0' ||
+                 (value[i+1] == '.' && (value[i+2] == '/' || value[i+2] == '\0')))) return -1;
+        }
+        cfg_php_fpm_document_root = strdup(value);
+        return cfg_php_fpm_document_root ? 1 : -1;
+    }
     return 0;
 }
 #endif

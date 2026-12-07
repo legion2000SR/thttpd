@@ -1,4 +1,4 @@
-name: Benchmark thttpd vs nginx and pinned Lwan
+name: "Four-server benchmark: thttpd vs nginx, Apache, pinned Lwan"
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
       - name: Install server and benchmarking dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk git cmake pkg-config zlib1g-dev
+          sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx apache2 wrk git cmake pkg-config zlib1g-dev
       - name: Build thttpd
         run: |
           set -euo pipefail
@@ -36,13 +36,13 @@ jobs:
           test -x /tmp/lwan-release/src/bin/lwan/lwan
       - name: Syntax check comparative benchmark
         run: python3 -m py_compile tests/benchmark_three_servers.py
-      - name: Compare 4 KiB, 64 KiB and 1 MiB at 30, 100 and 500 connections
+      - name: Benchmark all four servers with close and keepalive at 4 KiB, 64 KiB and 1 MiB
         run: |
           set -euo pipefail
-          python3 tests/benchmark_three_servers.py --lwan /tmp/lwan-release/src/bin/lwan/lwan --duration 3 --rounds 2 --concurrency 30 100 500 --payload-size 4096 65536 1048576 | tee three-way-httpd.txt
+          python3 tests/benchmark_three_servers.py --lwan /tmp/lwan-release/src/bin/lwan/lwan --duration 3 --rounds 2 --concurrency 30 100 500 --payload-size 4096 65536 1048576 --connection-mode close keepalive | tee four-way-httpd.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: three-way-httpd-comparison
-          path: three-way-httpd.txt
+          name: four-way-httpd-close-keepalive-comparison
+          path: four-way-httpd.txt
           if-no-files-found: warn

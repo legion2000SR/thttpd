@@ -90,6 +90,17 @@ static int php_fpm_bridge(char *const *envp, const char *script, size_t body_len
         !S_ISREG(script_stat.st_mode) || S_ISLNK(script_stat.st_mode)) goto done;
     if (!realpath(candidate, path) || stat(path, &script_stat) != 0 ||
         !S_ISREG(script_stat.st_mode)) goto done;
+    /* PHP-FPM is outside the HTTP chroot. The canonical path above was
+     * verified inside the jailed filesystem; map it to the administrator's
+     * matching external document root for FastCGI SCRIPT_FILENAME. */
+    if (PHP_FPM_DOCUMENT_ROOT[0]) {
+        const char *relative = path;
+        while (*relative == '/') ++relative;
+        if (snprintf(candidate, sizeof(candidate), "%s/%s",
+                     PHP_FPM_DOCUMENT_ROOT, relative) >= (int)sizeof(candidate))
+            goto done;
+        memcpy(path, candidate, strlen(candidate) + 1);
+    }
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) goto done;
     tv.tv_sec = PHP_MAX_REQUEST_SECONDS;
@@ -168,7 +179,10 @@ static int php_fpm_bridge(char *const *envp, const char *script, size_t body_len
         }
         if (header[1] == 3) {
             /* FastCGI protocol status must indicate request completion. */
-            if (end_used != 8 || end_status[4] != 0) goto done;
+            /* Both the FastCGI protocol status and application status must
+             * report success before forwarding a buffered response. */
+            if (end_used != 8 || end_status[0] || end_status[1] ||
+                end_status[2] || end_status[3] || end_status[4] != 0) goto done;
             result = 0; break;
         }
     }

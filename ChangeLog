@@ -5,6 +5,19 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-07  WordPress and PHP-FPM integration (development PR)
+  - Add opt-in WordPress pretty-permalink fallback to current-vhost index.php;
+    existing files, scripts and hidden paths retain normal handling.
+  - Correct CGI FastCGI REQUEST_URI, SCRIPT_NAME, DOCUMENT_ROOT and
+    HTTP_AUTHORIZATION handling for PHP applications and WordPress REST.
+  - Translate chrooted script paths to the external PHP-FPM document root
+    with an explicit, validated config setting.
+  - Support PHP HEAD without returning a body and reject FastCGI
+    application-status failures before forwarding an otherwise valid reply.
+  - Block PHP execution from WordPress upload and cache directories.
+  - Add real HTTP/FastCGI integration tests and sanitizer/CI coverage.
+  - Full WordPress+database deployment validation remains outstanding.
+
 2026-12-07  Experimental native HTTP/1.1 keep-alive
   - Reuse nonblocking static GET/HEAD connections with independent request
     parsing, logging, throttle cleanup and per-IP request-rate accounting.

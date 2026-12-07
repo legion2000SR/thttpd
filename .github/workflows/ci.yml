@@ -37,6 +37,8 @@ jobs:
         run: python3 tests/test_http_regression.py
       - name: HTTP/1.1 keep-alive integration
         run: python3 tests/test_keepalive.py
+      - name: WordPress FastCGI integration (mock backend)
+        run: python3 tests/test_wordpress_fastcgi.py
       - name: Stage 2 structured logging and vhost controls
         run: python3 tests/test_stage2_administration.py
       - name: Native full configuration reload integration
@@ -57,6 +59,59 @@ jobs:
         run: python3 tests/test_vhost_routing.py
       - name: Verify clean source distribution
         run: make distcheck
+
+  real-php-fpm:
+    name: Real PHP-FPM WordPress routing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build and PHP-FPM dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential python3 autoconf automake libtool libtool-bin php-fpm php-cli
+      - name: Build daemon
+        run: |
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Live PHP-FPM integration
+        run: python3 tests/test_real_php_fpm.py
+
+  wordpress-mariadb:
+    name: Full WordPress 7.1.5 with MariaDB and PHP-FPM
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install runtime, PHP extensions and MariaDB
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool libtool-bin \
+            python3 curl ca-certificates mariadb-server php-cli php-fpm \
+            php-mysql php-xml php-mbstring php-curl php-gd php-zip
+      - name: Start isolated WordPress CI database
+        run: |
+          sudo service mariadb start
+          sudo mariadb -e "CREATE DATABASE thttpd_wordpress_ci CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          sudo mariadb -e "CREATE USER 'thttpd_wp_ci'@'localhost' IDENTIFIED BY 'isolated_ci_database'; GRANT ALL PRIVILEGES ON thttpd_wordpress_ci.* TO 'thttpd_wp_ci'@'localhost';"
+          sudo mariadb-admin ping
+      - name: Install official WP-CLI
+        run: |
+          curl -fsSLo /tmp/wp-cli.phar --retry 3 https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+          php /tmp/wp-cli.phar --info
+      - name: Build thttpd
+        run: |
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Install WordPress and test real MariaDB-backed HTTP site
+        env:
+          WP_CLI_PHAR: /tmp/wp-cli.phar
+          WORDPRESS_VERSION: 7.1.5
+          WORDPRESS_TEST_DB: thttpd_wordpress_ci
+          WORDPRESS_TEST_USER: thttpd_wp_ci
+          WORDPRESS_TEST_PASSWORD: isolated_ci_database
+          WORDPRESS_TEST_HOST: localhost
+        run: python3 tests/test_wordpress_mariadb.py
 
   sanitizers:
     name: AddressSanitizer and UndefinedBehaviorSanitizer
@@ -84,6 +139,8 @@ jobs:
         run: python3 tests/test_http_regression.py
       - name: HTTP/1.1 keep-alive with sanitizers
         run: python3 tests/test_keepalive.py
+      - name: WordPress FastCGI integration with sanitizers
+        run: python3 tests/test_wordpress_fastcgi.py
       - name: Stage 2 administration regression with sanitizers
         run: python3 tests/test_stage2_administration.py
       - name: Native full reload with sanitizers

@@ -2,7 +2,7 @@
 
 ## December 2026 improvements
 
-### Native HTTP/1.1 keep-alive (development branch)
+### Native HTTP/1.1 keep-alive (merged PR #49)
 
 HTTP/1.1 static GET and HEAD responses now reuse the accepted nonblocking TCP
 connection by returning to the existing epoll read loop after each complete
@@ -309,7 +309,25 @@ php_max_request_seconds=30
 php_max_request_body_bytes=16777216
 ```
 
-Ensure the socket is accessible to the server account and that script paths resolve correctly in both processes, particularly with chroot. PHP-like source files are blocked from static delivery. Use PHP-FPM's `pm.max_children` and the server's CGI limit for capacity control. Real PHP-FPM and WordPress integration still require validation; pretty-permalink rewrites are not implemented.
+Ensure the socket is accessible to the server account. PHP-like source files are never delivered as static content. Use PHP-FPM's `pm.max_children` and thttpd's CGI limit for capacity control.
+
+### WordPress / PHP-FPM integration (development PR)
+
+For WordPress's standard pretty permalinks, explicitly enable the per-site `index.php` fallback:
+
+```ini
+php_enabled=1
+wordpress_rewrite=1
+php_fpm_socket=/run/php/php-fpm.sock
+# ONLY if thttpd has chroot=1 and PHP-FPM is outside that chroot:
+php_fpm_document_root=/var/www
+```
+
+`wordpress_rewrite` defaults to 0 and only runs when PHP execution is enabled. When a URL doesn't resolve to a real file or directory, the server sends it to the **current virtual host's** `index.php` (not another host's). Existing static assets, explicit PHP-like script names, hidden paths, and other restricted files are not rewritten. In WordPress mode, PHP in `wp-content/uploads/` or `wp-content/cache/` is denied. Disable PHP execution on static-only vhosts with `vhost_static_only`.
+
+FastCGI passes the original `REQUEST_URI` and query string, the actual PHP `SCRIPT_NAME`, `DOCUMENT_ROOT` and `SCRIPT_FILENAME`. `php_fpm_document_root` maps the filesystem *inside a chroot* to the absolute host-side directory visible to a separately running PHP-FPM. It is not needed with `chroot=0`; a mismatch results in an FPM file-not-found error. The FPM process needs access to each script, and any socket inside the chroot must be mounted there. `HEAD` runs the PHP handler but suppresses the response body.
+
+The HTTP-to-FastCGI socket integration suite is `python3 tests/test_wordpress_fastcgi.py`. It exercises permalinks, POST bodies, script paths, HEAD, authorization, static files and PHP source protection. **A real WordPress installation requires PHP extensions, a database, and separate end-to-end validation; these tests are not a full production WordPress certification.**
 
 ## HTTPS and trusted proxies
 

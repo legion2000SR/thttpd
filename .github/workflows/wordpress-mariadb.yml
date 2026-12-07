@@ -1,0 +1,46 @@
+name: Full WordPress installation with MariaDB
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wordpress-stack:
+    name: WordPress 7.1.5 / MariaDB / PHP-FPM / thttpd
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install WordPress runtime and database
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool libtool-bin \
+            python3 curl ca-certificates mariadb-server php-cli php-fpm \
+            php-mysql php-xml php-mbstring php-curl php-gd php-zip
+      - name: Create temporary MariaDB database
+        run: |
+          sudo service mariadb start
+          sudo mariadb -e "CREATE DATABASE thttpd_wordpress_ci CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          sudo mariadb -e "CREATE USER 'thttpd_wp_ci'@'localhost' IDENTIFIED BY 'isolated_ci_database'; GRANT ALL PRIVILEGES ON thttpd_wordpress_ci.* TO 'thttpd_wp_ci'@'localhost';"
+          sudo mariadb-admin ping
+      - name: Retrieve official WP-CLI
+        run: |
+          curl -fsSLo /tmp/wp-cli.phar --retry 3 https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+          php /tmp/wp-cli.phar --info
+      - name: Compile thttpd
+        run: |
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Install WordPress and execute real database-backed HTTP tests
+        env:
+          WP_CLI_PHAR: /tmp/wp-cli.phar
+          WORDPRESS_VERSION: 7.1.5
+          WORDPRESS_TEST_DB: thttpd_wordpress_ci
+          WORDPRESS_TEST_USER: thttpd_wp_ci
+          WORDPRESS_TEST_PASSWORD: isolated_ci_database
+          WORDPRESS_TEST_HOST: localhost
+        run: python3 tests/test_wordpress_mariadb.py
