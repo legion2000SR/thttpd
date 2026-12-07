@@ -22,11 +22,21 @@ socket. With `workers=1`, enabling metrics starts a small supervisor process.
 
 ### Native SIGHUP configuration reload
 
-Send `SIGHUP` to thttpd's supervisor PID (or the server PID for a
-single-worker deployment). **No separate script or external service** is
-required. The supervisor validates the updated configuration and forwards
-the reload to all its workers. All workers remain in their chroot and
-continue serving current connections; no new listeners are created.
+Reload the running thttpd supervisor with exactly this command:
+
+```sh
+thttpd -s reload
+```
+
+This sends SIGHUP internally. No manual `kill`, Python script, external
+controller, separate service or additional command arguments are needed.
+
+Configure an **absolute** `pidfile=/run/thttpd.pid` in the normal
+`/etc/thttpd/thttpd.conf`, or in `./thttpd.conf` when using a
+local configuration. The running daemon must have successfully created that
+PID file on startup. The command checks PID-file ownership, permissions and
+syntax and reports when the signal was sent; this is not an acknowledgment
+that the new configuration was accepted. Check server logs for the outcome.
 
 The native, live-safe changes are currently `log_format` (`combined` or
 `json`) and `stats_format` (`text` or `json`). SIGHUP also reopens
@@ -47,10 +57,6 @@ remain a regular, non-group/world-writable file.
 Use the existing service manager or a controlled restart to apply the
 immutable settings. A fully atomic all-setting in-process replacement
 across privilege boundaries is not supported.
-
-```sh
-kill -HUP "$(cat /run/thttpd.pid)"
-```
 
 The `reuse_port` option remains available for external Linux process
 orchestrators, but is not required for native SIGHUP configuration reload.
