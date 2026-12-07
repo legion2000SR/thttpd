@@ -8,11 +8,10 @@ changes remain in their own section.
 2026-12-07  Stage 2 administration work (draft PR #47; not yet merged)
   - Add opt-in same-UID Unix-domain aggregate monitoring with shared
     atomic counters and worker-crash active-count reconciliation.
-  - Add opt-in Linux SO_REUSEPORT and a verified rolling replacement
-    controller: configuration preflight, candidate-specific health probe,
-    rollback before old-worker drain, and no destructive rollback afterward.
-  - Rolling reload verifies each requested IPv4/IPv6 listener and refuses
-    partial family binding; it is not an instantaneous atomic policy switch.
+  - Add native SIGHUP configuration reload with a strict log_format and
+    stats_format whitelist. Supervisor validates first, then signals workers.
+    Immutable changes are rejected; no script or external controller required.
+  - Keep optional SO_REUSEPORT support for independently orchestrated restarts.
   - Add opt-in escaped newline-delimited JSON access logs and structured
     per-worker syslog statistics while retaining original default formats.
   - Defer SIGUSR2 logging outside signal handlers; supervisor forwards
@@ -23,8 +22,8 @@ changes remain in their own section.
     that would be silently ignored by a disabled virtual-host configuration.
   - Guard empty path expansion and invalid vhost directory arguments;
     refuse missing or symlinked named-vhost document roots at startup.
-  - Add black-box regression tests and keep SIGHUP's existing log-reopen
-    semantics. Full transactional live config reload remains outstanding.
+  - Add black-box regression tests for native SIGHUP reload and immutable
+    config rejection. Full arbitrary-setting reconfiguration requires restart.
 
 2026-12-07  Static response-header cache (merged PR #44)
   - Extend the one-entry per-worker static header cache to 16 direct-mapped
