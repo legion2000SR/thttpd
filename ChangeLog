@@ -1,3 +1,68 @@
+thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
+=================================================================
+
+Entries are grouped newest first by recorded date. Within each day, the order
+is editorial unless a precise sequence is known. Undated upstream-derived
+changes remain in their own section.
+
+2026-12-07  Static response-header cache (merged PR #44)
+  - Extend the one-entry per-worker static header cache to 16 direct-mapped
+    entries for interleaved HTML, CSS, JavaScript and other static files.
+  - Preserve per-request authorization, pathname, file identity and MIME
+    checks. Store eligible response headers only, never response bodies.
+  - Add regression coverage for interleaved assets, atomic replacement,
+    ETag changes and HTTP byte ranges; expose THTTPD_HOT_HEADER_SLOTS
+    as a compile-time tuning option (default 16).
+  - Two-round 16-asset benchmarks were mixed: four of six 4/64 KiB cases
+    improved against the prior cache. Gains are not yet conclusive.
+
+2026-12-07  Pinned Nginx/Lwan comparison (merged PR #43)
+  - Add a same-runner static-file benchmark of thttpd, Nginx and
+    Lwan pinned to source commit d3f05ef65ab8f386e82fbb58b8b4ef3d8b55a90f.
+  - Use a Lwan Release build, one worker/thread, identical payloads,
+    connection-close requests, 30/100/500 clients and two short rounds.
+  - thttpd led both competitors in all nine tested static-file cases
+    (GitHub Actions run 47804472884); no socket errors were reported.
+  - This is not a universal speed ranking and does not include keep-alive,
+    TLS, dynamic workloads or multicore scalability.
+
+2026-12-07  Bounded, generation-safe epoll readiness (merged PR #42)
+  - Limit Linux epoll ready-event batches to 1024 entries by default,
+    independent of per-worker fd_capacity; add compile-time override.
+  - Tag epoll events with descriptor generations so events from retired
+    descriptors cannot be delivered to a newly reused numeric descriptor.
+  - Add tests with 1300 simultaneously readable pipes and deterministic
+    descriptor reuse, including sanitizer coverage.
+  - Functional and security regression tests passed. Paired throughput
+    changes versus the prior branch were mixed.
+
+2026-12-07  Listener TCP_NODELAY inheritance and profiling (merged PR #40)
+  - Set TCP_NODELAY once on supported Linux IPv4/IPv6 listening sockets
+    and track successful inheritance on accepted connections.
+  - Preserve previous TCP_CORK/no-NODELAY behavior for eligible large
+    sendfile transfers and retain fallback socket options when needed.
+  - Add Linux syscall profiling and align static benchmark access-logging
+    settings with Nginx; production logging defaults are unchanged.
+  - Regression, GCC, Clang and sanitizer checks passed. The final profile
+    saved roughly one syscall per 64 KiB request, although throughput
+    changes across repeated benchmarks were small and sometimes mixed.
+
+2026-12-07  accept4 and sendfile tuning (merged PR #38)
+  - Add a Linux accept4 fast path with nonblocking, close-on-exec sockets,
+    retaining portable accept and fcntl fallback handling.
+  - Make the mmap/sendfile crossover selectable at compile time; default
+    to 256 KiB after benchmarking different thresholds.
+  - Add byte-exact static-file regression coverage around the crossover,
+    including range responses. Do not treat one benchmark as a universal win.
+
+2026-12-07  Merge and master validation
+  - Merge PRs #40, #42, #43 and #44 into master after individual test runs.
+  - Verify the combined master with GCC, Clang, HTTP/IPv6/vhost/logging
+    regressions, and ASan/UBSan (GitHub Actions run 47806756568).
+  - Rejected eager mapped-file sends and MSG_MORE experiments remain
+    excluded after throughput regressions. HTTP keep-alive and real
+    production PHP-FPM/WordPress tests remain outstanding.
+
 2026-12-04  CGI executable descriptor isolation
   - Close inherited file descriptors above stderr before CGI execve.
   - Set CGI core dump limit to zero when local CGI hardening is enabled.
@@ -26,13 +91,6 @@
   - Restore the 64 KiB Linux sendfile threshold after paired benchmarks
     showed no consistent benefit from lowering it to 16 KiB.
   - Preserve existing file-transfer behaviour while investigating overhead.
-
-thttpd 2.26-L2K — Fork ChangeLog (relative to upstream 2.26)
-=================================================================
-
-Entries are grouped newest first by recorded date. Within each day, the order
-is editorial unless a precise sequence is known. Undated upstream-derived
-changes remain in their own section.
 
 2026-12-03  Event-loop fairness under connection churn
   - Process already-ready client sockets after accepting new connections.
