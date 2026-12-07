@@ -37,10 +37,29 @@ do not receive successful responses or crash the server, and that ordinary
 requests still work. GitHub Actions runs this alongside normal HTTP regression
 coverage, including in the AddressSanitizer/UndefinedBehaviorSanitizer build.
 
-This is **black-box mutation regression testing**, not coverage-guided
-libFuzzer integration. It does not prove the parser safe or provide full
-request-body/pipelining coverage; a native in-process fuzz harness is still
-planned before expanding persistent-connection support.
+Stage 1 also includes strict numeric validation for `cgilimit` (0–100000) and
+`max_age` (0–31536000), rejection of oversized configuration lines, and
+line-numbered diagnostics for unknown or malformed settings. `--check-config`
+warns about potentially unsafe privilege and filesystem configurations.
+
+The native LLVM libFuzzer harness in `tests/fuzz_http_framing.c` exercises the
+real incremental request-boundary state machine. GitHub Actions runs 4,000
+coverage-guided iterations with AddressSanitizer and UndefinedBehaviorSanitizer.
+To reproduce it after `./configure`:
+
+```sh
+clang -O1 -g -I. -ffunction-sections -fdata-sections \\
+  -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined \\
+  tests/fuzz_http_framing.c libhttpd.c \\
+  -Wl,--gc-sections -o /tmp/thttpd_fuzz_framing
+/tmp/thttpd_fuzz_framing -runs=4000 -max_len=16384
+python3 tests/test_stage1_config.py
+```
+
+The in-process harness covers request *framing*, not all header semantics or
+request-body processing. The separate black-box suite checks selected invalid
+HTTP headers against a running daemon. Neither is a security guarantee;
+expanded header-parser fuzzing remains future work.
 
 ## Build and run
 
