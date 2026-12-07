@@ -131,6 +131,58 @@ class HTTPRegression(unittest.TestCase):
         self.assertIn(b'HTTP/1.1 200', head)
         self.assertEqual(body, b'HEADER_CACHE_TWO_CHANGED')
 
+    def test_interleaved_header_cache_and_file_replacement(self):
+        """Alternating assets must never share stale validators or lengths."""
+        import re
+        assets = []
+        for i in range(16):
+            suffix = ('.html', '.css', '.txt', '.js')[i % 4]
+            name = f'asset-header-{i:02d}{suffix}'
+            payload = (f'ASSET-{i:02d}-'.encode() * (i + 3))
+            path = self.root / name
+            path.write_bytes(payload)
+            path.chmod(0o644)
+            mtime = int(time.time()) - 7200 - i
+            os.utime(path, (mtime, mtime))
+            assets.append((name, path, payload))
+
+        request_fmt = 'GET /{} HTTP/1.1\r\nHost: localhost\r\n\r\n'
+        original_etags = {}
+        for _ in range(5):
+            for name, path, payload in assets:
+                raw = self.request(request_fmt.format(name).encode())
+                head, sep, body = raw.partition(b'\r\n\r\n')
+                self.assertTrue(sep)
+                self.assertIn(b'200', head.split(b'\r\n', 1)[0])
+                self.assertIn(f'Content-Length: {len(payload)}'.encode(), head)
+                self.assertEqual(body, payload)
+                match = re.search(rb'(?im)^ETag: ([^\r\n]+)', head)
+                self.assertIsNotNone(match)
+                original_etags.setdefault(name, match.group(1))
+                self.assertEqual(original_etags[name], match.group(1))
+
+        name, path, old = assets[5]
+        replacement = self.root / 'header-new.tmp'
+        replacement.write_bytes(b'UPDATED-CONTENT' * 5)
+        replacement.chmod(0o644)
+        os.replace(replacement, path)
+        raw = self.request(request_fmt.format(name).encode())
+        head, sep, body = raw.partition(b'\r\n\r\n')
+        self.assertTrue(sep)
+        self.assertEqual(body, b'UPDATED-CONTENT' * 5)
+        self.assertIn(f'Content-Length: {len(body)}'.encode(), head)
+        new_etag = re.search(rb'(?im)^ETag: ([^\r\n]+)', head)
+        self.assertIsNotNone(new_etag)
+        self.assertNotEqual(new_etag.group(1), original_etags[name])
+
+        name, path, payload = assets[9]
+        ranged = (f'GET /{name} HTTP/1.1\r\nHost: localhost\r\n'
+                  'Range: bytes=1-5\r\n\r\n').encode()
+        head, sep, body = self.request(ranged).partition(b'\r\n\r\n')
+        self.assertTrue(sep)
+        self.assertIn(b'206', head.split(b'\r\n', 1)[0])
+        self.assertEqual(body, payload[1:6])
+
     def test_large_corked_sendfile_and_range(self):
         data = bytes(range(256)) * 4096
         target = self.root / 'corked.bin'
