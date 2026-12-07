@@ -151,10 +151,18 @@ def main():
             raise ValueError("candidate configuration rejected: " +
                              checked.stderr.decode(errors="replace"))
         old_pidfd = os.pidfd_open(args.old_pid) if hasattr(os, "pidfd_open") else None
+        def drop_for_unprivileged_start():
+            if os.geteuid() == 0 and new.get("chroot", "0") != "1":
+                os.setgroups([])
+                os.setgid(owner_new.pw_gid)
+                os.setuid(owner_new.pw_uid)
+
         candidate = subprocess.Popen(
             [str(binary), "-C", str(args.new_config.resolve()), "-D"],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            preexec_fn=drop_for_unprivileged_start if os.geteuid() == 0 else None,
         )
+        cutover = False
         try:
             deadline = time.monotonic() + args.startup_timeout
             new_path = host_socket_path(new)
@@ -197,6 +205,7 @@ def main():
                 signal.pidfd_send_signal(old_pidfd, signal.SIGUSR1, None, 0)
             else:
                 os.kill(args.old_pid, signal.SIGUSR1)
+            cutover = True
             print(f"Cutover: new supervisor PID {candidate.pid}, old PID {args.old_pid} draining")
             limit = time.monotonic() + args.drain_timeout
             while alive(args.old_pid) and time.monotonic() < limit:
@@ -209,15 +218,15 @@ def main():
             print(f"Active new supervisor PID: {candidate.pid}")
             return 0
         except Exception:
-            if candidate.poll() is None:
-                # After cutover, termination is NOT safe; inspect old state
-                # before deciding whether it can be rolled back.
-                if alive(args.old_pid):
-                    candidate.terminate()
-                    try:
-                        candidate.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        candidate.kill()
+            if not cutover and candidate.poll() is None:
+                # Roll back ONLY before the old generation is signalled.
+                candidate.terminate()
+                try:
+                    candidate.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    candidate.kill()
+            # After cutover the replacement must remain running, even if
+            # the old drain times out or its PID disappears unexpectedly.
             raise
         finally:
             if old_pidfd is not None:
