@@ -1,4 +1,4 @@
-name: Four-server benchmark: thttpd vs nginx, Apache, pinned Lwan
+name: "Four-server benchmark: thttpd vs nginx, Apache, pinned Lwan"
 
 on:
   push:
