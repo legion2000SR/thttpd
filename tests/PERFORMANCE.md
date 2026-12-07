@@ -58,7 +58,7 @@ Release mode before testing on the same GitHub runner.
 - [16-asset PR #44 run](https://github.com/legion2000SR/thttpd/actions/runs/47805164036):
   four of six cases improved against the one-entry header-cache baseline,
   with small mixed percentages (−0.93% to +2.20%).
-- [Merged-code 1 MiB repeat](https://github.com/legion2000SR/thttpd/actions/runs/47805163887):
+- [PR #44 1 MiB repeat](https://github.com/legion2000SR/thttpd/actions/runs/47805163887):
   a near tie with master, with no reported socket errors.
 - [Post-merge CI](https://github.com/legion2000SR/thttpd/actions/runs/47806756568):
   GCC, Clang and ASan/UBSan passed for the combined master code.
