@@ -80,11 +80,14 @@ rejected to prevent cross-site path traversal.
 connections and allow workers to finish current requests before shutdown.
 This also works in single-worker mode and does not depend on systemd.
 
-**Reload limitation:** SIGHUP continues to reopen access logs only. A
-transactional live configuration reload (including listener and worker
-reconfiguration with connection draining) is not yet implemented and should
-not be assumed. Use a managed rolling restart for configuration changes until
-that feature is complete.
+**Reload limitation:** SIGHUP continues to reopen access logs only.
+For full configuration replacement use the explicit, preflighted
+`tools/rolling_reload.py` procedure described above. It starts a new
+independent daemon generation before draining the old one. This gives a
+verified zero-listener-gap handoff on the supported Linux loopback topology,
+not a single instantaneous change to all in-flight requests. A general
+in-process transactional reload covering every listener and deployment
+topology is still not implemented.
 
 After building, run `python3 tests/test_stage2_administration.py` for JSON
 logging and per-vhost isolation regression coverage. These changes do not
