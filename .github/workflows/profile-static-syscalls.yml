@@ -5,6 +5,8 @@ on:
     paths:
       - 'tests/profile_static_syscalls.py'
       - 'thttpd.c'
+      - 'libhttpd.c'
+      - 'libhttpd.h'
       - '.github/workflows/profile-static-syscalls.yml'
   workflow_dispatch:
 

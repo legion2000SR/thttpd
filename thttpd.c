@@ -2381,14 +2381,14 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
             c->tcp_corked = 1;
     }
 #endif
-    /* TCP_CORK replaces TCP_NODELAY only when its setsockopt() actually
-     * succeeds. Small files, ranged/throttled sends and failed sendfile
-     * descriptor validation retain the original low-latency behaviour.
-     * This keeps the sub-256 KiB hot path to a single predictable test. */
+    /* Avoid setting TCP_NODELAY again if the accepted socket inherited it
+     * from the listening socket. Otherwise retain the old fallback.
+     * Successful TCP_CORK also coalesces headers with large sendfile bodies. */
+    if (!hc->accepted_nodelay
 #if defined(__linux__) && defined(TCP_CORK)
-    if (!c->tcp_corked)
+        && !c->tcp_corked
 #endif
-    {
+       ) {
         int on = 1;
         (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
                           (char*) &on, sizeof(on));
