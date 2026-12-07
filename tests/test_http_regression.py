@@ -183,23 +183,23 @@ class HTTPRegression(unittest.TestCase):
                 start = 37
                 end = min(size - 1, 8191)
                 partial = (n % 3 == 0)
-                extra = (f'Range: bytes={start}-{end}\\r\\n'.encode()
+                extra = (f'Range: bytes={start}-{end}\r\n'.encode()
                          if partial else b'')
-                request = (f'GET /eager-{size}.bin HTTP/1.1\\r\\n'
-                           'Host: localhost\\r\\n'.encode() + extra + b'\\r\\n')
+                request = (f'GET /eager-{size}.bin HTTP/1.1\r\n'
+                           'Host: localhost\r\n'.encode() + extra + b'\r\n')
                 tasks.append((request, data[start:end + 1] if partial else data,
                               partial))
 
         def fetch(task):
             request, expected, partial = task
-            head, marker, body = self.request(request).partition(b'\\r\\n\\r\\n')
+            head, marker, body = self.request(request).partition(b'\r\n\r\n')
             return head, marker, body, expected, partial
 
         with ThreadPoolExecutor(max_workers=12) as pool:
             for head, marker, body, expected, partial in pool.map(fetch, tasks):
                 self.assertTrue(marker)
                 self.assertIn(b'206' if partial else b'200',
-                              head.split(b'\\r\\n', 1)[0])
+                              head.split(b'\r\n', 1)[0])
                 self.assertEqual(body, expected)
 
     def test_slow_reader_eager_mapped_file(self):
@@ -212,8 +212,8 @@ class HTTPRegression(unittest.TestCase):
         with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             sock.settimeout(5)
-            sock.sendall(b'GET /slow-eager.bin HTTP/1.1\\r\\n'
-                         b'Host: localhost\\r\\n\\r\\n')
+            sock.sendall(b'GET /slow-eager.bin HTTP/1.1\r\n'
+                         b'Host: localhost\r\n\r\n')
             time.sleep(0.03)
             response = bytearray()
             while True:
@@ -221,9 +221,9 @@ class HTTPRegression(unittest.TestCase):
                 if not chunk:
                     break
                 response.extend(chunk)
-        head, marker, body = bytes(response).partition(b'\\r\\n\\r\\n')
+        head, marker, body = bytes(response).partition(b'\r\n\r\n')
         self.assertTrue(marker)
-        self.assertIn(b'200', head.split(b'\\r\\n', 1)[0])
+        self.assertIn(b'200', head.split(b'\r\n', 1)[0])
         self.assertEqual(body, data)
 
     def test_large_cached_file_replacement(self):
