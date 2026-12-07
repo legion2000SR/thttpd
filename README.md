@@ -48,7 +48,7 @@ coverage-guided iterations with AddressSanitizer and UndefinedBehaviorSanitizer.
 To reproduce it after `./configure`:
 
 ```sh
-clang -O1 -g -I. -ffunction-sections -fdata-sections \\
+clang -O1 -g -I. -fvisibility=hidden -ffunction-sections -fdata-sections \\
   -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined \\
   tests/fuzz_http_framing.c libhttpd.c \\
   -Wl,--gc-sections -o /tmp/thttpd_fuzz_framing
