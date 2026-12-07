@@ -1,3 +1,5 @@
+# thttpd 2.26-L2K
+
 ## December 2026 improvements
 
 ## Stage 2 administration features (in development)
@@ -31,7 +33,6 @@ After building, run `python3 tests/test_stage2_administration.py` for JSON
 logging and per-vhost isolation regression coverage. These changes do not
 enable HTTP/1.1 persistent connections or change default log formatting.
 
-# thttpd 2.26-L2K
 
 A lightweight HTTP server based on thttpd 2.26, with IPv4/IPv6, prefork workers, CGI, experimental PHP-FPM support and an optional OpenSSL frontend. See `COPYING` for licensing, `AUTHORS` for credits and `ChangeLog` for development history.
 
