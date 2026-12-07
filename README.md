@@ -1,3 +1,34 @@
+## Stage 2 administration features (in development)
+
+Access logs can use newline-delimited JSON instead of combined format by setting
+`log_format=json`. This adds an epoch timestamp, client address, host, method,
+path, protocol, status, bytes sent and escaped request metadata. The default
+remains `log_format=combined`; every JSON record is flushed to the access
+log so downstream log collectors can read it promptly. As with other logging,
+disable unneeded request metadata for privacy-sensitive deployments.
+
+Set `stats_format=json` for machine-readable syslog metrics. `SIGUSR2`
+requests a snapshot without running syslog in the signal handler. In a
+multiworker deployment, signal the supervisor process; it relays the snapshot
+request to its workers. These statistics represent each worker's interval, not
+a globally aggregated figure. The default remains `stats_format=text`.
+
+A virtual host can opt out of script execution with
+`vhost_static_only=example.com`. This denies POST, CGI and PHP on that host,
+while allowing ordinary static GET/HEAD. The directive may be repeated for
+different hostnames and is intended for use with `vhost=1` and named virtual
+hosts.
+
+**Reload limitation:** SIGHUP continues to reopen access logs only. A
+transactional live configuration reload (including listener and worker
+reconfiguration with connection draining) is not yet implemented and should
+not be assumed. Use a managed rolling restart for configuration changes until
+that feature is complete.
+
+After building, run `python3 tests/test_stage2_administration.py` for JSON
+logging and per-vhost isolation regression coverage. These changes do not
+enable HTTP/1.1 persistent connections or change default log formatting.
+
 # thttpd 2.26-L2K
 
 A lightweight HTTP server based on thttpd 2.26, with IPv4/IPv6, prefork workers, CGI, experimental PHP-FPM support and an optional OpenSSL frontend. See `COPYING` for licensing, `AUTHORS` for credits and `ChangeLog` for development history.
