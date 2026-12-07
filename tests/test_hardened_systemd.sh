@@ -20,6 +20,7 @@ trap cleanup EXIT
 id thttpd >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin thttpd
 install -m 0755 "$repo/thttpd" /usr/local/sbin/thttpd
 install -d -m 0755 /etc/thttpd
+chmod 0755 "$tmp"
 install -d -m 0755 "$tmp/www"
 printf 'HARDENED_STATIC_OK\n' > "$tmp/www/index.html"
 chmod 0644 "$tmp/www/index.html"
