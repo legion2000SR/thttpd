@@ -2302,16 +2302,10 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
-    /* For a full, unthrottled Linux sendfile response, TCP_CORK below
-     * already coalesces the headers and body. Avoid an unnecessary
-     * TCP_NODELAY setsockopt() on this hot path. Keep the original option
-     * for CGI, ranges, throttled responses and small static files. */
-#if defined(__linux__) && defined(TCP_CORK)
-    if (hc->file_address == (char*) 0 ||
-        hc->sb.st_size < THTTPD_SENDFILE_THRESHOLD ||
-        hc->got_range || c->max_limit != THROTTLE_NOLIMIT)
-#endif
-    {
+    /* Handled responses (including CGI) may still need low-latency
+     * socket writes. Static-file responses choose TCP_NODELAY only after
+     * determining whether a verified sendfile can use TCP_CORK. */
+    if (hc->file_address == (char*) 0) {
         int on = 1;
         (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
                           (char*) &on, sizeof(on));
@@ -2387,6 +2381,18 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
             c->tcp_corked = 1;
     }
 #endif
+    /* TCP_CORK replaces TCP_NODELAY only when its setsockopt() actually
+     * succeeds. Small files, ranged/throttled sends and failed sendfile
+     * descriptor validation retain the original low-latency behaviour.
+     * This keeps the sub-256 KiB hot path to a single predictable test. */
+#if defined(__linux__) && defined(TCP_CORK)
+    if (!c->tcp_corked)
+#endif
+    {
+        int on = 1;
+        (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
+                          (char*) &on, sizeof(on));
+    }
 #ifdef __linux__
     /* Try the immediate header/body writes before modifying epoll interest.
      * Completed responses need no EPOLL_CTL_MOD; pending ones will register
