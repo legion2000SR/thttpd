@@ -4187,6 +4187,16 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
      * Until a vetted FastCGI dispatcher is integrated, deny access rather
      * than risk exposing application source code. */
     if (php_is_script_path(hc->expnfilename)) {
+        /* In WordPress mode PHP files in user-writable media directories
+         * must never execute or be served as source, even if a bad upload
+         * extension policy lets one reach the filesystem. */
+        if (cfg_wordpress_rewrite &&
+            (strstr(hc->decodedurl, "/wp-content/uploads/") != NULL ||
+             strstr(hc->decodedurl, "/wp-content/cache/") != NULL)) {
+            httpd_send_err(hc, 403, err403title, "", err403form,
+                           hc->encodedurl);
+            return -1;
+        }
         if (httpd_static_only_host(hc)) {
             httpd_send_err(hc, 403, err403title, "",
                 ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
