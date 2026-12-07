@@ -4012,6 +4012,42 @@ int httpd_start_request(httpd_conn* hc, struct timeval* nowP) {
     return r;
 }
 
+/* Emit a valid ASCII JSON string without permitting user-controlled log lines.
+ * High bytes are escaped so arbitrary HTTP header octets remain valid JSON. */
+static void
+json_log_escape(const char* source, char* dest, size_t capacity)
+{
+    static const char digits[] = "0123456789abcdef";
+    size_t used = 0;
+    const unsigned char* p = (const unsigned char*)(source ? source : "");
+    if (capacity == 0) return;
+    while (*p) {
+        unsigned char c = *p++;
+        size_t needed = (c == '"' || c == '\\') ? 2 : ((c < 0x20 || c >= 0x7f) ? 6 : 1);
+        if (needed >= capacity - used) break;
+        if (needed == 2) {
+            dest[used++] = '\\';
+            dest[used++] = (char)c;
+        } else if (needed == 6) {
+            dest[used++] = '\\';
+            dest[used++] = 'u';
+            dest[used++] = '0';
+            dest[used++] = '0';
+            dest[used++] = digits[c >> 4];
+            dest[used++] = digits[c & 15];
+        } else
+            dest[used++] = (char)c;
+    }
+    dest[used] = '\0';
+}
+
+static int structured_access_logs = 0;
+
+void httpd_set_structured_logs(int enabled)
+{
+    structured_access_logs = enabled != 0;
+}
+
 static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
     char* ru;
     char url[305];
@@ -4019,6 +4055,38 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
 
     if (hc->hs->no_log)
         return;
+
+    if (structured_access_logs) {
+        char ip[400], host[500], method[80], path[1300], proto[100];
+        char referer[1300], agent[1300], remote_user[400];
+        char record[6000];
+        const char* client = hc->forwarded_ip_valid ? hc->forwarded_ip
+                                                        : httpd_ntoa(&hc->client_addr);
+        long long sent = hc->bytes_sent < 0 ? 0 : (long long)hc->bytes_sent;
+        json_log_escape(client, ip, sizeof(ip));
+        json_log_escape(hc->hostname, host, sizeof(host));
+        json_log_escape(httpd_method_str(hc->method), method, sizeof(method));
+        json_log_escape(hc->encodedurl, path, sizeof(path));
+        json_log_escape(hc->protocol, proto, sizeof(proto));
+        json_log_escape(hc->remoteuser, remote_user, sizeof(remote_user));
+        json_log_escape(hc->referrer, referer, sizeof(referer));
+        json_log_escape(hc->useragent, agent, sizeof(agent));
+        (void)snprintf(record, sizeof(record),
+                "{\"time_unix\":%lld,\"client_ip\":\"%s\",\"host\":\"%s\","
+                "\"method\":\"%s\",\"path\":\"%s\",\"protocol\":\"%s\","
+                "\"status\":%d,\"bytes_sent\":%lld,\"remote_user\":\"%s\","
+                "\"referrer\":\"%s\",\"user_agent\":\"%s\"}",
+                (long long)(nowP ? nowP->tv_sec : time(NULL)), ip, host,
+                method, path, proto, hc->status, sent, remote_user, referer, agent);
+        if (hc->hs->logfp) {
+            (void)fprintf(hc->hs->logfp, "%s\\n", record);
+#ifdef FLUSH_LOG_EVERY_TIME
+            (void)fflush(hc->hs->logfp);
+#endif
+        } else
+            syslog(LOG_INFO, "%s", record);
+        return;
+    }
 
     /* This is straight CERN Combined Log Format - the only tweak
      ** being that if we're using syslog() we leave out the date, because
