@@ -199,6 +199,8 @@ httpd_server* httpd_initialize(
 /* Named virtual hosts use directories relative to the document root.
  * A configured map rejects unknown hosts unless a default is provided. */
 int httpd_add_named_vhost(const char* host, const char* directory);
+/* Call after chdir(document-root) to reject symlinked vhost roots. */
+int httpd_validate_named_vhost_roots(void);
 /* Disable CGI/PHP and POST for an individual virtual host. */
 int httpd_add_static_only_vhost(const char* hostname);
 int httpd_set_vhost_default(const char* directory);
