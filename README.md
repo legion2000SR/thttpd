@@ -1,3 +1,5 @@
+## December 2026 improvements
+
 ## Stage 2 administration features (in development)
 
 Access logs can use newline-delimited JSON instead of combined format by setting
@@ -34,7 +36,7 @@ enable HTTP/1.1 persistent connections or change default log formatting.
 A lightweight HTTP server based on thttpd 2.26, with IPv4/IPv6, prefork workers, CGI, experimental PHP-FPM support and an optional OpenSSL frontend. See `COPYING` for licensing, `AUTHORS` for credits and `ChangeLog` for development history.
 
 
-## December 2026 improvements
+
 
 The performance and safety changes from [PR #38](https://github.com/legion2000SR/thttpd/pull/38), [#40](https://github.com/legion2000SR/thttpd/pull/40), [#42](https://github.com/legion2000SR/thttpd/pull/42), [#43](https://github.com/legion2000SR/thttpd/pull/43) and [#44](https://github.com/legion2000SR/thttpd/pull/44) are merged into `master` as of 7 December 2026.
 
