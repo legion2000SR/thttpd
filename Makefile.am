@@ -38,7 +38,7 @@ SUBDIRS = cgi-src extras
 man_MANS = thttpd.8
 
 sbin_PROGRAMS = thttpd
-thttpd_SOURCES = thttpd.c libhttpd.c fdwatch.c mmc.c timers.c match.c tdate_parse.c mime_encodings.h mime_types.h
+thttpd_SOURCES = thttpd.c libhttpd.c http_framing.c fdwatch.c mmc.c timers.c match.c tdate_parse.c mime_encodings.h mime_types.h
 
 # The TLS frontend is a separate executable; the original HTTP daemon remains
 # free of OpenSSL dependencies, including when --with-openssl is selected.
