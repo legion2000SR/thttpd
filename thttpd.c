@@ -703,15 +703,6 @@ static void re_open_logfile(void) {
 }
 
 int main(int argc, char** argv) {
-    /* Management mode must not parse or launch a new server instance.
-     * Exactly this interface is supported: thttpd -s reload. */
-    if (argc > 1 && strcmp(argv[1], "-s") == 0) {
-        if (argc != 3 || strcmp(argv[2], "reload") != 0) {
-            fprintf(stderr, "usage: thttpd -s reload\n");
-            return 1;
-        }
-        return thttpd_signal_reload();
-    }
     char* cp;
     struct passwd* pwd;
     uid_t uid = 32767;
@@ -726,6 +717,16 @@ int main(int argc, char** argv) {
     httpd_sockaddr sa6;
     int gotv4, gotv6;
     struct timeval tv;
+
+    /* Management mode must not parse or launch a new server instance.
+     * Exactly this interface is supported: thttpd -s reload. */
+    if (argc > 1 && strcmp(argv[1], "-s") == 0) {
+        if (argc != 3 || strcmp(argv[2], "reload") != 0) {
+            fprintf(stderr, "usage: thttpd -s reload\n");
+            return 1;
+        }
+        return thttpd_signal_reload();
+    }
 
     /* Configuration checks do not need writable process titles.
      * Avoid allocating copies of argv/environ for this short-lived path. */
@@ -1672,7 +1673,7 @@ static void usage(void) {
             " [-c cgipat] [-t throttles] [-h host] [-l logfile] [-i pidfile]"
             " [-T charset] [-P P3P] [-M maxage] [--check-config] [-V] [-D]\n"
             "       %s -s reload\n",
-            argv0);
+            argv0, argv0);
     exit(1);
 }
 
