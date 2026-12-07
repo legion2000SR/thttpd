@@ -723,6 +723,9 @@ int main(int argc, char** argv) {
 #ifdef __linux__
             if (thttpd_title_had_padding && argc > 1 && strlen(argv[argc - 1]) == 511 &&
                 strspn(argv[argc - 1], " ") == 511) {
+                /* The re-exec padding argument is never used after parsing. */
+                if (thttpd_title_initialized)
+                    free(argv[argc - 1]);
                 --argc;
                 argv[argc] = NULL;
             }
