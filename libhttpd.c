@@ -1566,6 +1566,29 @@ static int safe_vhost_directory(const char* dir)
     return 1;
 }
 
+/* Verify explicit vhost roots after chdir(document-root), before chroot,
+ * privilege drop or worker fork. Reject symlinked roots that could cross
+ * site boundaries even when their configured names are lexically safe. */
+int httpd_validate_named_vhost_roots(void)
+{
+    struct named_vhost* entry;
+    struct stat st;
+    for (entry = named_vhosts; entry; entry = entry->next) {
+        if (lstat(entry->directory, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            syslog(LOG_ERR, "unsafe or missing vhost root for %.80s: %.200s",
+                   entry->name, entry->directory);
+            return -1;
+        }
+    }
+    if (named_vhost_default &&
+        (lstat(named_vhost_default, &st) != 0 || !S_ISDIR(st.st_mode))) {
+        syslog(LOG_ERR, "unsafe or missing default virtual-host root: %.200s",
+               named_vhost_default);
+        return -1;
+    }
+    return 0;
+}
+
 int httpd_add_named_vhost(const char* host, const char* directory)
 {
     struct named_vhost *p, *entry;
