@@ -20,46 +20,37 @@ The socket path is interpreted **inside the chroot** when chroot is enabled.
 Create its directory and grant the unprivileged worker permission to bind the
 socket. With `workers=1`, enabling metrics starts a small supervisor process.
 
-### Verified rolling configuration replacement on Linux
+### Native SIGHUP configuration reload
 
-This safely replaces the **entire configuration by starting a new daemon
-generation** rather than changing state inside a chrooted process. Enable
-`reuse_port=1` on both deployments; the Linux kernel permits simultaneous
-SO_REUSEPORT listeners only when socket creators have the same effective
-UID. Both generations must listen on the same port, protocol and loopback
-host. Assign **different** `metrics_socket` paths and PID files to the old
-and new configurations. The controller supports `ipv4`, `ipv6` and `both`
-protocols, probing each configured address family. It defaults to the
-127.0.0.1 and ::1 loopback addresses; use `--health-ipv4` and
-`--health-ipv6` when binding a non-loopback address. Run the controller
-as root or the effective daemon account, using an executable binary:
+Send `SIGHUP` to thttpd's supervisor PID (or the server PID for a
+single-worker deployment). **No separate script or external service** is
+required. The supervisor validates the updated configuration and forwards
+the reload to all its workers. All workers remain in their chroot and
+continue serving current connections; no new listeners are created.
+
+The native, live-safe changes are currently `log_format` (`combined` or
+`json`) and `stats_format` (`text` or `json`). SIGHUP also reopens
+access log files as before. Comments and whitespace can be edited freely.
+
+For safety, a change to any other directive (including ports, document
+roots, permissions, CGI/PHP, vhost maps, worker count, DDoS limits,
+TLS settings, or socket paths) causes the reload to be **rejected**.
+The old configuration stays active. This intentionally avoids half-applied
+security settings or attempts to escape an already established chroot.
+The server retains a read-only handle to the original configuration
+directory so an atomically replaced file can be read after chroot;
+symlinked replacements and group/world-writable config files are rejected.
+
+Use the existing service manager or a controlled restart to apply the
+immutable settings. A fully atomic all-setting in-process replacement
+across privilege boundaries is not supported.
 
 ```sh
-python3 tools/rolling_reload.py \\
-  --binary ./thttpd \\
-  --old-config /etc/thttpd/old.conf \\
-  --new-config /etc/thttpd/new.conf \\
-  --old-pid 12345 \\
-  --health-host localhost
+kill -HUP "$(cat /run/thttpd.pid)"
 ```
 
-The controller validates the new configuration, starts the replacement,
-authenticates its local metrics identity, confirms the new generation
-accepted an HTTP probe, and **only then** sends SIGUSR1 to drain the old
-supervisor. Failure before cutover terminates the replacement without
-touching the old daemon. Failure after cutover leaves the replacement
-running; it is never killed as a supposed rollback.
-
-This is a **rolling reload**, not a single atomic cutover of all concurrent
-requests. During overlap, either generation can serve traffic. Never use
-it for changes requiring an instantaneous security-policy flip. It currently
-supports same-port listeners on Linux with explicit local health addresses.
-A replacement must bind every requested address family or startup fails.
-During the handoff the configured port and listener hostname cannot change.
-It requires a runtime environment allowing the controller to start the
-replacement.
-Use external orchestration for alternate topologies.
-
+The `reuse_port` option remains available for external Linux process
+orchestrators, but is not required for native SIGHUP configuration reload.
 
 Access logs can use newline-delimited JSON instead of combined format by setting
 `log_format=json`. This adds an epoch timestamp, client address, host, method,
@@ -84,15 +75,6 @@ rejected to prevent cross-site path traversal.
 **Graceful drain:** Send SIGUSR1 to the supervisor to stop accepting new
 connections and allow workers to finish current requests before shutdown.
 This also works in single-worker mode and does not depend on systemd.
-
-**Reload limitation:** SIGHUP continues to reopen access logs only.
-For full configuration replacement use the explicit, preflighted
-`tools/rolling_reload.py` procedure described above. It starts a new
-independent daemon generation before draining the old one. This gives a
-verified zero-listener-gap handoff on the supported Linux loopback topology,
-not a single instantaneous change to all in-flight requests. A general
-in-process transactional reload covering every listener and deployment
-topology is still not implemented.
 
 After building, run `python3 tests/test_stage2_administration.py` for JSON
 logging and per-vhost isolation regression coverage. These changes do not
