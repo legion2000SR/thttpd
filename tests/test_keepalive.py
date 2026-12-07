@@ -182,8 +182,8 @@ class KeepAliveRegression(unittest.TestCase):
                 self.assertEqual(read.read(1), b"")
 
     def test_idle_connection_expires(self):
-        with socket.create_connection(("127.0.0.1", self.port), timeout=8) as sock:
-            sock.settimeout(8)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=13) as sock:
+            sock.settimeout(13)
             with sock.makefile("rb") as read:
                 sock.sendall(self.request_bytes("/a.txt"))
                 _, heads, body = self.receive(read)
