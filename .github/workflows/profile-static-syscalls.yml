@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'tests/profile_static_syscalls.py'
+      - 'thttpd.c'
       - '.github/workflows/profile-static-syscalls.yml'
   workflow_dispatch:
 
