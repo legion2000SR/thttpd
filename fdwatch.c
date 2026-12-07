@@ -36,6 +36,7 @@
 #include <syslog.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdint.h>
 
 #ifndef MIN
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
@@ -266,6 +267,12 @@ fdwatch_add_fd( int fd, void* client_data, int rw )
 
 #ifdef HAVE_EPOLL
 static int ep_fd;
+static uint32_t* epoll_generation;
+static uint64_t epoll_tag_fd(int fd)
+{
+    return ((uint64_t)epoll_generation[fd] << 32) | (uint32_t)fd;
+}
+static int epoll_event_is_current(int ridx, int fd);
 #endif
 
 /* Change interest in place on epoll; preserve the portable fallback. */
@@ -282,7 +289,7 @@ fdwatch_change_fd( int fd, void* client_data, int rw )
     {
         struct epoll_event ev;
         memset( &ev, 0, sizeof(ev) );
-        ev.data.fd = fd;
+        ev.data.u64 = epoll_tag_fd(fd);
         ev.events = rw == FDW_READ ? EPOLLIN : EPOLLOUT;
         if ( epoll_ctl( ep_fd, EPOLL_CTL_MOD, fd, &ev ) < 0 )
         {
@@ -328,6 +335,7 @@ fdwatch_retire_closing_fd( int fd )
         syslog( LOG_ERR, "invalid closing fd (%d) in fdwatch", fd );
         return;
     }
+    ++epoll_generation[fd];
     fd_rw[fd] = -1;
     fd_data[fd] = (void*) 0;
     /* Discard cached readiness even if the numeric fd is reused later. */
@@ -369,12 +377,21 @@ fdwatch_get_next_client_data( void )
 {
     int fd;
 
-    if ( next_ridx >= nreturned )
-	    return (void*) -1;
-    fd = GET_FD( next_ridx++ );
-    if ( fd < 0 || fd >= nfiles )
-	    return (void*) 0;
-    return fd_data[fd];
+    while (next_ridx < nreturned)
+    {
+        int ridx = next_ridx++;
+        fd = GET_FD(ridx);
+        if (fd < 0 || fd >= nfiles || fd_rw[fd] == -1)
+            continue;
+#ifdef HAVE_EPOLL
+        /* A freed numeric fd may be reallocated mid-batch. Never deliver
+         * an old readiness event to its new connection. */
+        if (!epoll_event_is_current(ridx, fd))
+            continue;
+#endif
+        return fd_data[fd];
+    }
+    return (void*) -1;
 }
 
 
@@ -694,23 +711,44 @@ devpoll_reset_fd( int fd )
 #  ifdef HAVE_EPOLL
 
 
+/* Bound epoll_wait batching independently of descriptor capacity. */
+#ifndef THTTPD_EPOLL_MAX_EVENTS
+#define THTTPD_EPOLL_MAX_EVENTS 1024
+#endif
+#if THTTPD_EPOLL_MAX_EVENTS < 1
+#error "THTTPD_EPOLL_MAX_EVENTS must be >= 1"
+#endif
 static struct epoll_event *ep_events;
 static int ep_readyfds;
+static int epoll_batch_capacity;
 static int* epoll_rs2idx;
 static int* epoll_idx2rs;
+
+static int epoll_event_is_current(int ridx, int fd)
+{
+    if (ridx < 0 || ridx >= nreturned || fd < 0 || fd >= nfiles)
+        return 0;
+    return ep_events[epoll_rs2idx[ridx]].data.u64 == epoll_tag_fd(fd);
+}
 
 
 static int
 epoll_init( int nfiles )
 {
+    int i;
     ep_readyfds = 0;
+    epoll_batch_capacity = MIN(nfiles, THTTPD_EPOLL_MAX_EVENTS);
     ep_fd = epoll_create(nfiles + 1);
-    ep_events = (struct epoll_event*) malloc( sizeof(struct epoll_event) * nfiles );
-    epoll_rs2idx = (int*) malloc( sizeof(int) * nfiles );
-    epoll_idx2rs = (int*) malloc( sizeof(int) * nfiles );
-    if ( ep_fd < 0 || ep_events == (struct epoll_event*) 0 || epoll_rs2idx == (int*) 0 ||
-         epoll_idx2rs == (int*) 0)
+    ep_events = (struct epoll_event*) malloc(
+        sizeof(struct epoll_event) * epoll_batch_capacity);
+    epoll_rs2idx = (int*) malloc(sizeof(int) * epoll_batch_capacity);
+    epoll_idx2rs = (int*) malloc(sizeof(int) * nfiles);
+    epoll_generation = (uint32_t*) calloc((size_t)nfiles, sizeof(uint32_t));
+    if (ep_fd < 0 || !ep_events || !epoll_rs2idx ||
+        !epoll_idx2rs || !epoll_generation)
         return -1;
+    for (i = 0; i < nfiles; ++i)
+        epoll_idx2rs[i] = -1;
     return 0;
 }
 
@@ -720,7 +758,9 @@ epoll_add_fd( int fd, int rw )
 {
     struct epoll_event ev;
 
-    ev.data.fd = fd;
+    ++epoll_generation[fd];
+    epoll_idx2rs[fd] = -1;
+    ev.data.u64 = epoll_tag_fd(fd);
     switch ( rw )
     {
     case FDW_READ:
@@ -751,6 +791,8 @@ epoll_del_fd( int fd )
         perror("epoll_ctl( EPOLL_CTL_DEL)");
         exit(1);
     }
+    ++epoll_generation[fd];
+    epoll_idx2rs[fd] = -1;
 }
 
 
@@ -759,17 +801,24 @@ epoll_watch( long timeout_msecs )
 {
     int i, ridx;
 
-    ep_readyfds = epoll_wait(ep_fd, ep_events, nfiles, timeout_msecs);
-
-    for ( i = 0, ridx = 0; i < ep_readyfds; ++i )
-        if ( ep_events[i].events &
-             ( EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP ) )
+    ep_readyfds = epoll_wait(ep_fd, ep_events, epoll_batch_capacity,
+                             timeout_msecs);
+    if (ep_readyfds <= 0)
+        return ep_readyfds;
+    for (i = 0, ridx = 0; i < ep_readyfds; ++i)
+    {
+        uint64_t tag = ep_events[i].data.u64;
+        int fd = (int)(uint32_t)tag;
+        if (fd < 0 || fd >= nfiles || fd_rw[fd] == -1 ||
+            (uint32_t)(tag >> 32) != epoll_generation[fd])
+            continue;
+        if (ep_events[i].events &
+            (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP))
         {
-            epoll_idx2rs[ep_events[i].data.fd] = i;
-            epoll_rs2idx[ridx] = i;
-            ridx++;
+            epoll_idx2rs[fd] = i;
+            epoll_rs2idx[ridx++] = i;
         }
-
+    }
     return ridx;
 }
 
@@ -779,12 +828,12 @@ epoll_check_fd( int fd )
 {
     int fdidx = epoll_idx2rs[fd];
 
-    if ( fdidx < -1 || fdidx >= nfiles)
+    if ( fdidx < -1 || fdidx >= epoll_batch_capacity)
     {
         syslog( LOG_ERR, "bad fdidx (%d) in epoll_check_fd!", fdidx);
         return 0;
     }
-    if ( fdidx == -1 || ep_events[fdidx].data.fd != fd
+    if ( fdidx == -1 || ep_events[fdidx].data.u64 != epoll_tag_fd(fd)
             || ep_events[fdidx].events & EPOLLERR )
         return 0;
     switch ( fd_rw[fd] )
@@ -802,20 +851,21 @@ epoll_check_fd( int fd )
 static int
 epoll_get_fd( int ridx )
 {
-    if ( ridx < 0 || ridx >= ep_readyfds )
+    if ( ridx < 0 || ridx >= nreturned )
     {
         syslog( LOG_ERR, "bad ridx (%d) in epoll_get_fd!", ridx );
         return -1;
     }
 
-    return ep_events[epoll_rs2idx[ridx]].data.fd;
+    return (int)(uint32_t)ep_events[epoll_rs2idx[ridx]].data.u64;
 }
 
 
 static void
 epoll_reset_fd( int fd )
 {
-    epoll_idx2rs[fd] = -1;
+    if (fd >= 0 && fd < nfiles)
+        epoll_idx2rs[fd] = -1;
 }
 
 
@@ -1149,6 +1199,7 @@ int fdwatch_after_fork(void)
     free(ep_events);
     free(epoll_rs2idx);
     free(epoll_idx2rs);
+    free(epoll_generation);
 #endif
     free(fd_rw);
     free(fd_data);
