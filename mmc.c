@@ -62,6 +62,15 @@
 #define INITIAL_HASH_SIZE (1 << 10)
 #endif
 
+#ifdef __linux__
+/* Only large hot static files retain a backing descriptor. Keep an
+ * explicit bound so serving many distinct files cannot exhaust the
+ * worker's available socket descriptors. */
+#define MMC_LARGE_FILE_BYTES (256 * 1024)
+#define MMC_MAX_BACKING_FDS 32
+static int backing_fd_count = 0;
+#endif
+
 #ifndef MAX
 #define MAX(a,b) ((a)>(b)?(a):(b))
 #endif
@@ -77,6 +86,9 @@ typedef struct MapStruct {
     time_t ct;
     int refcount;
     time_t reftime;
+#ifdef __linux__
+    int backing_fd;
+#endif
     void* addr;
     unsigned int hash;
     int hash_idx;
@@ -138,7 +150,11 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     }
 
     /* Open the file. */
-    fd = open(filename, O_RDONLY | O_NONBLOCK);
+    fd = open(filename, O_RDONLY | O_NONBLOCK
+#ifdef O_CLOEXEC
+              | O_CLOEXEC
+#endif
+              );
     if (fd < 0) {
         syslog(LOG_ERR, "open - %m");
         return (void*) 0;
@@ -182,6 +198,9 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     m->ct = sb.st_ctime;
     m->refcount = 1;
     m->reftime = now;
+#ifdef __linux__
+    m->backing_fd = -1;
+#endif
 
     /* Avoid doing anything for zero-length files; some systems don't like
      ** to mmap them, other systems dislike mallocing zero bytes.
@@ -258,10 +277,12 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         }
 #endif /* HAVE_MMAP */
     }
-    (void) close(fd);
+    /* Keep the verified open descriptor on successful insertion below.
+     * Earlier error paths still own and close fd as before. */
 
     /* Put the Map into the hash table. */
     if (add_hash(m) < 0) {
+        (void) close(fd);
         syslog(LOG_ERR, "add_hash() failure");
         if (m->size != 0) {
 #ifdef HAVE_MMAP
@@ -275,6 +296,18 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         return (void*) 0;
     }
 
+    /* Hot sendfile responses can duplicate this already-verified
+     * descriptor instead of reopening the pathname on every request.
+     * The snapshot remains available for read fallback and safe lifetime. */
+#ifdef __linux__
+    if (m->size >= MMC_LARGE_FILE_BYTES &&
+        backing_fd_count < MMC_MAX_BACKING_FDS) {
+        m->backing_fd = fd;
+        ++backing_fd_count;
+    } else
+#endif
+        (void) close(fd);
+
     /* Put the Map on the active list. */
     m->next = maps;
     maps = m;
@@ -286,6 +319,25 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     /* And return the address. */
     return m->addr;
 }
+
+/* Duplicate a verified cache descriptor. The caller rechecks fstat() and
+ * retains the existing pathname-open fallback if this cache misses. */
+#ifdef __linux__
+int mmc_dup_cached_fd(void* addr, struct stat* sbP) {
+    Map* m;
+    if (sbP == (struct stat*) 0 || addr == (void*) 0)
+        return -1;
+    m = find_hash(sbP->st_ino, sbP->st_dev,
+                  sbP->st_size, sbP->st_ctime);
+    if (m == (Map*) 0 || m->addr != addr || m->backing_fd < 0)
+        return -1;
+#ifdef F_DUPFD_CLOEXEC
+    return fcntl(m->backing_fd, F_DUPFD_CLOEXEC, 0);
+#else
+    return -1;
+#endif
+}
+#endif
 
 void mmc_unmap(void* addr, struct stat* sbP, struct timeval* nowP) {
     Map* m = (Map*) 0;
@@ -374,6 +426,13 @@ static void really_unmap(Map** mm) {
     Map* m;
 
     m = *mm;
+#ifdef __linux__
+    if (m->backing_fd >= 0) {
+        (void) close(m->backing_fd);
+        m->backing_fd = -1;
+        --backing_fd_count;
+    }
+#endif
     if (m->size != 0) {
 #ifdef HAVE_MMAP
         if ( munmap( m->addr, m->size ) < 0 )
