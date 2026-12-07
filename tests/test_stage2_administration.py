@@ -6,6 +6,7 @@ import pathlib
 import pwd
 import signal
 import socket
+import sys
 import subprocess
 import tempfile
 import time
@@ -193,6 +194,59 @@ class Stage2Administration(unittest.TestCase):
                 self.fail("Server accepted symlinked vhost root")
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn(b"named vhost root", errors)
+
+    def test_private_aggregate_metrics_socket(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-metrics-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o755)
+            page = root / "index.html"
+            page.write_text("METRICS_OK\n")
+            page.chmod(0o644)
+            admin = root / "admin"
+            admin.mkdir(mode=0o700)
+            if os.geteuid() == 0:
+                account = pwd.getpwnam("nobody")
+                os.chown(admin, account.pw_uid, account.pw_gid)
+            path = admin / "stats.sock"
+            port = self.start_server(root, extra=(
+                "workers=2\n"
+                f"metrics_socket={path}\n"
+            ))
+            for _ in range(10):
+                response = self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                self.assertIn(b"METRICS_OK", response)
+            for _ in range(40):
+                if path.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(path.exists(), "metrics socket missing")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            query = (
+                "import socket,sys\n"
+                "s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n"
+                "s.settimeout(2)\n"
+                "s.connect(sys.argv[1])\n"
+                "sys.stdout.buffer.write(s.recv(2048))\n"
+            )
+            def drop():
+                if os.geteuid() == 0:
+                    account = pwd.getpwnam("nobody")
+                    os.setgroups([])
+                    os.setgid(account.pw_gid)
+                    os.setuid(account.pw_uid)
+            result = subprocess.run(
+                [sys.executable, "-c", query, str(path)],
+                capture_output=True, timeout=5,
+                preexec_fn=drop if os.name == "posix" else None,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            record = json.loads(result.stdout)
+            self.assertEqual(record["event"], "thttpd.metrics")
+            self.assertEqual(record["workers"], 2)
+            self.assertGreaterEqual(record["accepted_total"], 10)
+            self.assertGreaterEqual(record["completed_total"], 10)
+            self.assertGreater(record["bytes_sent_total"], 0)
+            self.assertGreaterEqual(record["peak_active"], 1)
 
     def test_static_only_requires_vhosting(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-policy-") as temp:
