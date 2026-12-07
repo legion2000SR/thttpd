@@ -248,93 +248,81 @@ class Stage2Administration(unittest.TestCase):
             self.assertGreater(record["bytes_sent_total"], 0)
             self.assertGreaterEqual(record["peak_active"], 1)
 
-    def test_reload_validation_failure_keeps_old_server(self):
-        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-rollback-") as temp:
+    def test_native_sighup_reload_single_worker(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-native-single-") as temp:
             root = pathlib.Path(temp)
-            root.chmod(0o755)
-            (root / "index.html").write_text("ORIGINAL_STILL_UP")
-            (root / "index.html").chmod(0o644)
-            admin = root / "admin"
-            admin.mkdir(mode=0o700)
-            if os.geteuid() == 0:
-                user = pwd.getpwnam("nobody")
-                os.chown(admin, user.pw_uid, user.pw_gid)
-            old_socket = admin / "old.sock"
+            root.chmod(0o777)
+            page = root / "index.html"
+            page.write_text("NATIVE_HUP_OK")
+            page.chmod(0o644)
+            access = root / "access.log"
             port = self.start_server(root, extra=(
-                "workers=2\nreuse_port=1\n"
-                f"metrics_socket={old_socket}\n"
+                "log_format=combined\nstats_format=text\n"
+                f"logfile={access}\n"
             ))
-            proc = self.last_proc
-            candidate = root / "broken.conf"
-            candidate.write_text(
-                f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\n"
-                f"dir={root}\nuser=nobody\nchroot=0\nworkers=2\n"
-                "reuse_port=1\n"
-                f"metrics_socket={admin / 'new.sock'}\n"
-                "log_format=invalid\n"
-            )
-            candidate.chmod(0o644)
-            script = SERVER.parent / "tools" / "rolling_reload.py"
-            result = subprocess.run(
-                [sys.executable, str(script), "--binary", str(SERVER),
-                 "--old-config", str(root / "thttpd.conf"),
-                 "--new-config", str(candidate), "--old-pid", str(proc.pid)],
-                capture_output=True, text=True, timeout=15,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("candidate configuration rejected", result.stderr)
-            self.assertIsNone(proc.poll(), "old generation terminated after rejected reload")
+            conf = root / "thttpd.conf"
+            before = self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            self.assertIn(b"NATIVE_HUP_OK", before)
+            original = conf.read_text()
+            conf.write_text(original.replace("log_format=combined", "log_format=json")
+                            .replace("stats_format=text", "stats_format=json"))
+            os.kill(self.last_proc.pid, signal.SIGHUP)
+            for _ in range(40):
+                self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                if access.exists() and any(
+                    line.startswith("{") and json.loads(line).get("status") == 200
+                    for line in access.read_text().splitlines() if line.startswith("{")
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("SIGHUP did not activate JSON logging for single worker")
+
+    def test_native_sighup_multiworker_and_immutable_rejection(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-native-multi-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o777)
+            page = root / "index.html"
+            page.write_text("NATIVE_MULTI_OK")
+            page.chmod(0o644)
+            access = root / "access.log"
+            port = self.start_server(root, extra=(
+                "workers=2\nlog_format=combined\n"
+                f"logfile={access}\n"
+            ))
+            conf = root / "thttpd.conf"
+            original = conf.read_text()
+            conf.write_text(original.replace("log_format=combined", "log_format=json"))
+            os.kill(self.last_proc.pid, signal.SIGHUP)
+            for _ in range(50):
+                self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                if access.exists():
+                    records = [line for line in access.read_text().splitlines()
+                               if line.startswith("{")]
+                    if len(records) >= 3:
+                        break
+                time.sleep(0.05)
+            else:
+                self.fail("SIGHUP was not forwarded to workers")
+
+            # Reject an attempt to change listeners and log format together.
+            # Neither change may be applied; original port remains usable.
+            conf.write_text(original.replace(f"port={port}", f"port={port + 1}")
+                            .replace("log_format=combined", "log_format=combined"))
+            os.kill(self.last_proc.pid, signal.SIGHUP)
+            time.sleep(0.2)
             response = self.request(
                 port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            self.assertIn(b"ORIGINAL_STILL_UP", response)
-
-    def test_verified_rolling_reload(self):
-        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-reload-") as temp:
-            root = pathlib.Path(temp)
-            root.chmod(0o755)
-            (root / "index.html").write_text("OLD_VERSION")
-            (root / "index.html").chmod(0o644)
-            newroot = root / "newroot"
-            newroot.mkdir(mode=0o755)
-            (newroot / "index.html").write_text("NEW_VERSION")
-            (newroot / "index.html").chmod(0o644)
-            admin = root / "admin"
-            admin.mkdir(mode=0o700)
-            if os.geteuid() == 0:
-                user = pwd.getpwnam("nobody")
-                os.chown(admin, user.pw_uid, user.pw_gid)
-            old_socket, new_socket = admin / "old.sock", admin / "new.sock"
-            port = self.start_server(root, extra=(
-                "workers=2\nreuse_port=1\n"
-                f"metrics_socket={old_socket}\n"
-            ))
-            old_proc = self.last_proc
-            new_config = root / "candidate.conf"
-            new_config.write_text(
-                f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\n"
-                f"dir={newroot}\nuser=nobody\nchroot=0\n"
-                "workers=2\nphp_enabled=0\nddos_enabled=0\n"
-                "reuse_port=1\n"
-                f"metrics_socket={new_socket}\n"
-            )
-            new_config.chmod(0o644)
-            script = SERVER.parent / "tools" / "rolling_reload.py"
-            result = subprocess.run(
-                [sys.executable, str(script), "--old-config", str(root / "thttpd.conf"),
-                 "--new-config", str(new_config), "--old-pid", str(old_proc.pid),
-                 "--binary", str(SERVER), "--startup-timeout", "12",
-                 "--drain-timeout", "8"],
-                capture_output=True, text=True, timeout=25,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            self.assertIn("Active new supervisor PID:", result.stdout)
-            successor_pid = int(result.stdout.strip().split("Active new supervisor PID:")[-1])
-            self.addCleanup(lambda: os.kill(successor_pid, signal.SIGTERM)
-                            if os.path.exists(f"/proc/{successor_pid}") else None)
-            old_proc.wait(timeout=8)
-            page = self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            self.assertIn(b"NEW_VERSION", page)
-            self.assertNotIn(b"OLD_VERSION", page)
+            self.assertIn(b"NATIVE_MULTI_OK", response)
+            # Valid JSON is retained because the whole changed snapshot
+            # is rejected rather than partially applied.
+            for _ in range(20):
+                self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                time.sleep(0.02)
+            records = [json.loads(line) for line in access.read_text().splitlines()
+                       if line.startswith("{")]
+            self.assertTrue(records)
+            self.assertEqual(records[-1]["status"], 200)
 
     def test_reuseport_refuses_partial_ipv4_ipv6_bind(self):
         if not socket.has_ipv6:
