@@ -4193,8 +4193,9 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
         if (cfg_wordpress_rewrite &&
             (strstr(hc->decodedurl, "/wp-content/uploads/") != NULL ||
              strstr(hc->decodedurl, "/wp-content/cache/") != NULL)) {
-            httpd_send_err(hc, 403, err403title, "", err403form,
-                           hc->encodedurl);
+            httpd_send_err(hc, 403, err403title, "",
+                ERROR_FORM(err403form, "PHP execution forbidden for %.80s.\n"),
+                hc->encodedurl);
             return -1;
         }
         if (httpd_static_only_host(hc)) {
