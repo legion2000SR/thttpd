@@ -18,8 +18,11 @@ SERVER = pathlib.Path(__file__).resolve().parents[1] / "thttpd"
 
 
 def wrk(port, concurrency, duration, script=None):
+    # wrk requires at least one connection per thread. For c=1, use
+    # exactly one client thread so single-connection measurements are valid.
+    client_threads = min(4, concurrency)
     command = [
-        "wrk", "-t4", f"-c{concurrency}", f"-d{duration}s",
+        "wrk", f"-t{client_threads}", f"-c{concurrency}", f"-d{duration}s",
         "-H", "Connection: close",
         f"http://127.0.0.1:{port}/payload.bin",
     ]
