@@ -2397,6 +2397,8 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
     size_t max_bytes;
+    size_t sent_in_batch = 0;
+    int send_calls = 0;
     int sz, coast;
     ClientData client_data;
     time_t elapsed;
@@ -2408,6 +2410,7 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     else
         max_bytes = c->max_limit / 4; /* send at most 1/4 seconds worth */
 
+send_more:
     /*
      * Linux can transfer large regular files from page cache to the socket
      * without copying them through userspace.  Keep the mmap path for
@@ -2420,7 +2423,7 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
         off_t offset = c->next_byte_index;
         size_t count = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
         /* Bound each syscall so a busy connection cannot monopolise a worker. */
-        count = MIN(count, (size_t)1048576);
+        count = MIN(count, (size_t)1048576 - sent_in_batch);
         sz = (int) sendfile(hc->conn_fd, hc->sendfile_fd, &offset, count);
         if (sz == 0 && count != 0) {
             /* Truncation after open: never loop indefinitely on EOF. */
@@ -2534,6 +2537,8 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
     /* And update how much of the file we wrote. */
     c->next_byte_index += sz;
     c->hc->bytes_sent += sz;
+    if (sz > 0)
+        sent_in_batch += (size_t) sz;
     for (tind = 0; tind < c->numtnums; ++tind)
         throttles[c->tnums[tind]].bytes_since_avg += sz;
 
@@ -2571,6 +2576,19 @@ static void handle_send(connecttab* c, struct timeval* tvP) {
             }
         }
     }
+    /* Continue a partial kernel send while the socket is writable, but
+     * never spin forever or monopolise the event loop under backpressure.
+     * Responses remain capped to 1 MiB and at most four sendfile calls
+     * per dispatch; EAGAIN/EINTR still return to the normal epoll path.
+     * Do not bypass existing throttle handling or header accounting. */
+#ifdef __linux__
+    if (hc->sendfile_fd >= 0 && hc->responselen == 0 &&
+        c->max_limit == THROTTLE_NOLIMIT &&
+        c->conn_state == CNST_SENDING &&
+        c->next_byte_index < c->end_byte_index &&
+        sent_in_batch < (size_t)1048576 && ++send_calls < 4)
+        goto send_more;
+#endif
     /* (No check on min_limit here, that only controls connection startups.) */
 }
 
