@@ -89,7 +89,8 @@ int admin_metrics_listen(const char *path)
     struct stat st;
     char parent[sizeof(addr.sun_path)];
     char *slash;
-    int fd, flags;
+    int fd, flags, bound;
+    mode_t saved_umask;
     size_t len;
     if (!path || path[0] != '/' || (len = strlen(path)) >= sizeof(addr.sun_path)) {
         errno = EINVAL; return -1;
@@ -112,8 +113,13 @@ int admin_metrics_listen(const char *path)
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     memcpy(addr.sun_path, path, len + 1);
-    if (bind(fd, (struct sockaddr *)&addr,
-             (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len + 1)) < 0)
+    /* Never expose the socket through a permissive creation mask,
+     * even briefly between bind() and chmod(). */
+    saved_umask = umask(0077);
+    bound = bind(fd, (struct sockaddr *)&addr,
+                 (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len + 1));
+    umask(saved_umask);
+    if (bound < 0)
         goto fail;
     if (chmod(path, 0600) != 0 || listen(fd, 16) != 0) {
         (void)unlink(path);
