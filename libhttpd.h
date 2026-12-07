@@ -201,6 +201,9 @@ httpd_server* httpd_initialize(
 int httpd_add_named_vhost(const char* host, const char* directory);
 int httpd_set_vhost_default(const char* directory);
 
+/* Optional newline-delimited JSON access records (default: combined). */
+void httpd_set_structured_logs(int enabled);
+
 /* Change the log file. */
 void httpd_set_logfp( httpd_server* hs, FILE* logfp );
 
