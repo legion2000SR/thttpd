@@ -67,6 +67,7 @@
 
 #include "admin_metrics.h"
 #include "native_reload.h"
+#include "server_control.h"
 #include "fdwatch.h"
 #include "libhttpd.h"
 #include "mmc.h"
@@ -702,6 +703,15 @@ static void re_open_logfile(void) {
 }
 
 int main(int argc, char** argv) {
+    /* Management mode must not parse or launch a new server instance.
+     * Exactly this interface is supported: thttpd -s reload. */
+    if (argc > 1 && strcmp(argv[1], "-s") == 0) {
+        if (argc != 3 || strcmp(argv[2], "reload") != 0) {
+            fprintf(stderr, "usage: thttpd -s reload\n");
+            return 1;
+        }
+        return thttpd_signal_reload();
+    }
     char* cp;
     struct passwd* pwd;
     uid_t uid = 32767;
@@ -1660,7 +1670,8 @@ static void usage(void) {
             "usage:  %s [-C configfile] [-p port] [-A ipv4|ipv6|both] [-W workers] [-d dir] [-r|-nor]"
             " [-dd data_dir] [-s|-nos] [-v|-nov] [-g|-nog] [-u user]"
             " [-c cgipat] [-t throttles] [-h host] [-l logfile] [-i pidfile]"
-            " [-T charset] [-P P3P] [-M maxage] [--check-config] [-V] [-D]\n",
+            " [-T charset] [-P P3P] [-M maxage] [--check-config] [-V] [-D]\n"
+            "       %s -s reload\n",
             argv0);
     exit(1);
 }
