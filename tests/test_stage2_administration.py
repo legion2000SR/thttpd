@@ -336,6 +336,48 @@ class Stage2Administration(unittest.TestCase):
             self.assertIn(b"NEW_VERSION", page)
             self.assertNotIn(b"OLD_VERSION", page)
 
+    def test_reuseport_refuses_partial_ipv4_ipv6_bind(self):
+        if not socket.has_ipv6:
+            self.skipTest("IPv6 unavailable")
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-dual-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o755)
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as occupied:
+                occupied.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                try:
+                    occupied.bind(("::1", 0))
+                except OSError:
+                    self.skipTest("IPv6 loopback unavailable")
+                occupied.listen(1)
+                port = occupied.getsockname()[1]
+                config = root / "thttpd.conf"
+                config.write_text(
+                    f"port={port}\nprotocol=both\ndir={root}\n"
+                    "user=nobody\nchroot=0\nworkers=1\n"
+                    "ddos_enabled=0\nreuse_port=1\n"
+                )
+                config.chmod(0o644)
+
+                def drop():
+                    if os.geteuid() == 0:
+                        user = pwd.getpwnam("nobody")
+                        os.setgroups([])
+                        os.setgid(user.pw_gid)
+                        os.setuid(user.pw_uid)
+
+                proc = subprocess.Popen(
+                    [str(SERVER), "-C", str(config), "-D"],
+                    stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                    preexec_fn=drop if os.name == "posix" else None,
+                )
+                try:
+                    _, errors = proc.communicate(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    self.fail("reuse_port accepted a partial family binding")
+                self.assertNotEqual(proc.returncode, 0, errors.decode(errors="replace"))
+
     def test_static_only_requires_vhosting(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-policy-") as temp:
             conf = pathlib.Path(temp) / "thttpd.conf"
