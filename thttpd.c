@@ -260,6 +260,9 @@ typedef struct {
 static connecttab* connects;
 static int num_connects, max_connects, first_free_connect;
 static int httpd_conn_count;
+static int keepalive_enabled = 1;
+static unsigned int keepalive_timeout = THTTPD_KEEPALIVE_IDLE_SECONDS;
+static unsigned int keepalive_max_requests = THTTPD_KEEPALIVE_MAX_REQUESTS;
 #if DDOS_ENABLED
 /* Bounded table; when full, reject unknown clients instead of growing memory. */
 typedef struct { char ip[64]; time_t window, blocked_until; unsigned int requests; } ddos_entry;
