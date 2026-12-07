@@ -31,6 +31,8 @@ jobs:
           /tmp/test_fdwatch_epoll
       - name: HTTP regression
         run: python3 tests/test_http_regression.py
+      - name: Stage 2 structured logging and vhost controls
+        run: python3 tests/test_stage2_administration.py
       - name: Stage 1 malformed HTTP security regression
         run: python3 tests/test_stage1_security.py
       - name: Stage 1 configuration diagnostics
@@ -72,6 +74,8 @@ jobs:
           /tmp/test_fdwatch_epoll_san
       - name: HTTP regression with sanitizers
         run: python3 tests/test_http_regression.py
+      - name: Stage 2 administration regression with sanitizers
+        run: python3 tests/test_stage2_administration.py
       - name: Stage 1 malformed HTTP security regression with sanitizers
         run: python3 tests/test_stage1_security.py
       - name: Stage 1 configuration diagnostics with sanitizers
