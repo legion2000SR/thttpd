@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Sustained closed-connection HTTP benchmark with wrk.
 
-Both nginx and thttpd run with one worker and HTTP keep-alive disabled.
-Results are exploratory; compare paired medians and check socket errors.
+Both nginx and thttpd use one worker, no keep-alive, and access logging disabled.
+Results are exploratory; compare paired medians and check socket errors.\nPrior logged-thttpd benchmarks are not directly comparable.
 """
 import argparse
 import json
@@ -73,7 +73,7 @@ def main():
                         config.write_text(
                             f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
                             "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
-                            "ddos_enabled=0\nvhost=0\n"
+                            "ddos_enabled=0\nvhost=0\nlogfile=/dev/null\n"
                         )
                         binary = SERVER if name == "thttpd" else pathlib.Path(a.baseline)
                         cmd = [str(binary), "-C", str(config), "-D"]

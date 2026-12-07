@@ -1,0 +1,45 @@
+name: Verify 64 KiB and 1 MiB without regressing master
+
+on:
+  push:
+    paths:
+      - '.github/workflows/medium-large-benchmark.yml'
+      - 'thttpd.c'
+      - 'tests/test_http_regression.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install benchmarking tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Build candidate and unchanged master
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          bash ./configure
+          make -j2
+          git worktree add /tmp/thttpd-baseline origin/master
+          (cd /tmp/thttpd-baseline && autoreconf -fiv && bash ./configure && make -j2)
+      - name: Compare 64 KiB and 1 MiB throughput at 30 100 500 connections
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-baseline/thttpd --duration 3 --rounds 3 --concurrency 30 100 500 --payload-size 65536 1048576 | tee medium-large-benchmark.txt
+      - name: Guard 4 KiB throughput at 100 connections
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-baseline/thttpd --duration 3 --rounds 2 --concurrency 100 --payload-size 4096 | tee small-file-guard.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: medium-large-64k-1m-sustained
+          path: |
+            medium-large-benchmark.txt
+            small-file-guard.txt

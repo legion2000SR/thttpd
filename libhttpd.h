@@ -36,6 +36,17 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 
+/* Linux accepted TCP sockets inherit TCP_NODELAY set on their listener.
+ * Keep a compile-time fallback for platforms or deployments that prefer
+ * to set the option individually after dispatch. */
+#ifndef THTTPD_INHERIT_NODELAY
+#ifdef __linux__
+#define THTTPD_INHERIT_NODELAY 1
+#else
+#define THTTPD_INHERIT_NODELAY 0
+#endif
+#endif
+
 #if defined(AF_INET6) && defined(IN6_IS_ADDR_V4MAPPED)
 #define USE_IPV6
 #endif
@@ -77,6 +88,7 @@ typedef struct {
     int max_age;
     char* cwd;
     int listen4_fd, listen6_fd;
+    int listen4_nodelay, listen6_nodelay; /* successfully inherited option */
     int no_log;
     FILE* logfp;
     int no_symlink_check;
@@ -146,6 +158,7 @@ typedef struct {
     struct stat sb;
     int conn_fd;
     int accepted_nonblocking;  /* accept4 already set O_NONBLOCK */
+    int accepted_nodelay;     /* listening socket supplied TCP_NODELAY */
     int sendfile_fd;  /* -1 unopened, -2 unavailable */
     int sendfile_fd_borrowed;  /* pinned mmap cache owns the backing fd */
     char* file_address;

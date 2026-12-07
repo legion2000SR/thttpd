@@ -67,6 +67,7 @@
 #include "php_fastcgi.h"
 #endif
 #if defined(__linux__)
+#include <netinet/tcp.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #endif
@@ -325,6 +326,8 @@ httpd_initialize(char* hostname, httpd_sockaddr* sa4P, httpd_sockaddr* sa6P,
     hs->global_passwd = global_passwd;
     hs->no_empty_referrers = no_empty_referrers;
 
+    hs->listen4_nodelay = hs->listen6_nodelay = 0;
+
     /* Initialize listen sockets.  Try v6 first because of a Linux peculiarity;
      ** like some other systems, it has magical v6 sockets that also listen for
      ** v4, but in Linux if you bind a v4 socket first then the v6 bind fails.
@@ -337,6 +340,23 @@ httpd_initialize(char* hostname, httpd_sockaddr* sa4P, httpd_sockaddr* sa6P,
         hs->listen4_fd = -1;
     else
         hs->listen4_fd = initialize_listen_socket(sa4P);
+    /* Linux copies TCP_NODELAY from the listening socket at accept time.
+     * One successful setsockopt per listener can replace one per response.
+     * Remember failures per address family and retain the old per-client
+     * fallback. No security, MIME or HTTP framing policy changes here. */
+#if defined(__linux__) && defined(TCP_NODELAY) && THTTPD_INHERIT_NODELAY
+    {
+        int on = 1;
+        if (hs->listen4_fd >= 0 &&
+            setsockopt(hs->listen4_fd, IPPROTO_TCP, TCP_NODELAY,
+                       &on, sizeof(on)) == 0)
+            hs->listen4_nodelay = 1;
+        if (hs->listen6_fd >= 0 &&
+            setsockopt(hs->listen6_fd, IPPROTO_TCP, TCP_NODELAY,
+                       &on, sizeof(on)) == 0)
+            hs->listen6_nodelay = 1;
+    }
+#endif
     /* If we didn't get any valid sockets, fail. */
     if (hs->listen4_fd == -1 && hs->listen6_fd == -1) {
         free_httpd_server(hs);
@@ -1909,6 +1929,9 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
         return GC_FAIL;
     }
     hc->accepted_nonblocking = accepted_nonblocking;
+    hc->accepted_nodelay =
+        (listen_fd == hs->listen4_fd && hs->listen4_nodelay) ||
+        (listen_fd == hs->listen6_fd && hs->listen6_nodelay);
     hc->hs = hs;
     (void) memset(&hc->client_addr, 0, sizeof(hc->client_addr));
     (void) memmove(&hc->client_addr, &sa, sockaddr_len(&sa));

@@ -2302,10 +2302,10 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
-    /* Disable Nagle after request dispatch, so CGI children do not
-     ** inherit the setting before their sockets are established.
-     */
-    {
+    /* Handled responses (including CGI) may still need low-latency
+     * socket writes. Static-file responses choose TCP_NODELAY only after
+     * determining whether a verified sendfile can use TCP_CORK. */
+    if (hc->file_address == (char*) 0) {
         int on = 1;
         (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
                           (char*) &on, sizeof(on));
@@ -2370,6 +2370,19 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     client_data.p = c;
 
 #if defined(__linux__) && defined(TCP_CORK)
+    /* Match the original socket setting for large sendfile transfers.
+     * Inherited TCP_NODELAY helps mapped files, but sendfile uses TCP_CORK
+     * to coalesce headers with the file body. Turn NODELAY back off for
+     * that path, preserving its previously proven transfer behaviour.
+     * If TCP_CORK then fails, the regular per-request fallback enables
+     * TCP_NODELAY again. */
+    if (hc->accepted_nodelay && hc->sendfile_fd >= 0 &&
+        !hc->got_range && c->max_limit == THROTTLE_NOLIMIT) {
+        int off = 0;
+        if (setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
+                       (char*) &off, sizeof(off)) == 0)
+            hc->accepted_nodelay = 0;
+    }
     /* For a full, unthrottled sendfile response, hold the short headers
      * until the first file-body packet. Release the cork on every close
      * path, including errors and lingering-close transitions. */
@@ -2381,6 +2394,18 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
             c->tcp_corked = 1;
     }
 #endif
+    /* Avoid setting TCP_NODELAY again if the accepted socket inherited it
+     * from the listening socket. Otherwise retain the old fallback.
+     * Successful TCP_CORK also coalesces headers with large sendfile bodies. */
+    if (!hc->accepted_nodelay
+#if defined(__linux__) && defined(TCP_CORK)
+        && !c->tcp_corked
+#endif
+       ) {
+        int on = 1;
+        (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
+                          (char*) &on, sizeof(on));
+    }
 #ifdef __linux__
     /* Try the immediate header/body writes before modifying epoll interest.
      * Completed responses need no EPOLL_CTL_MOD; pending ones will register
