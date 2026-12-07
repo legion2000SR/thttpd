@@ -1813,6 +1813,13 @@ static void read_config(char* filename) {
                 if (httpd_set_error_page(status, value) != 0) {
                     fprintf(stderr, "invalid custom error page path or status\n"); exit(1);
                 }
+            } else if (strcasecmp(name, "vhost_static_only") == 0) {
+                value_required(name, value);
+                if (httpd_add_static_only_vhost(value) != 0) {
+                    fprintf(stderr, "%s:%lu: invalid or duplicate vhost_static_only '%s'\n",
+                            filename, config_line, value);
+                    exit(1);
+                }
             } else if (strcasecmp(name, "vhost_map") == 0) {
                 char* separator;
                 value_required(name, value);
