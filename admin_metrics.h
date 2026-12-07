@@ -5,8 +5,9 @@
 #include <sys/types.h>
 
 int admin_metrics_shared_init(void);
-void admin_metrics_accepted(void);
-void admin_metrics_completed(long long sent);
+void admin_metrics_accepted(int worker_slot);
+void admin_metrics_completed(long long sent, int worker_slot);
+void admin_metrics_reset_worker(int worker_slot);
 int admin_metrics_listen(const char *path);
 void admin_metrics_serve(int fd, unsigned worker_count, pid_t supervisor_pid);
 void admin_metrics_cleanup(int fd, const char *path);
