@@ -129,6 +129,22 @@ class KeepAliveRegression(unittest.TestCase):
                 self.assertEqual(body, b"SECOND_RESPONSE\n")
                 self.assertEqual(headers[b"connection"], b"close")
 
+    def test_head_range_then_get(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+            sock.settimeout(3)
+            with sock.makefile("rb") as read:
+                sock.sendall(self.request_bytes("/a.txt", method="HEAD",
+                                                extras="Range: bytes=0-3"))
+                line, heads, body = self.receive(read, method="HEAD")
+                self.assertIn(b"206", line)
+                self.assertEqual(body, b"")
+                self.assertEqual(heads[b"content-length"], b"4")
+                self.assertEqual(heads[b"connection"], b"keep-alive")
+                sock.sendall(self.request_bytes("/b.txt", "close"))
+                _, heads, body = self.receive(read)
+                self.assertEqual(body, b"SECOND_RESPONSE\\n")
+                self.assertEqual(heads[b"connection"], b"close")
+
     def test_connection_close_token_priority(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
             sock.settimeout(3)
