@@ -28,6 +28,8 @@ struct admin_metrics {
     uint64_t peak_active;
 };
 static struct admin_metrics *shared_metrics;
+static ino_t socket_inode;
+static dev_t socket_device;
 
 int admin_metrics_shared_init(void)
 {
@@ -102,6 +104,12 @@ int admin_metrics_listen(const char *path)
         (void)unlink(path);
         goto fail;
     }
+    if (lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode)) {
+        (void)unlink(path);
+        goto fail;
+    }
+    socket_inode = st.st_ino;
+    socket_device = st.st_dev;
     flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     return fd;
@@ -156,11 +164,11 @@ void admin_metrics_serve(int fd, unsigned workers, pid_t supervisor_pid)
 
 void admin_metrics_cleanup(int fd, const char *path)
 {
-    struct stat st, current;
+    struct stat st;
     if (fd < 0) return;
-    if (path && lstat(path, &st) == 0 && fstat(fd, &current) == 0 &&
-        S_ISSOCK(st.st_mode) && st.st_ino == current.st_ino &&
-        st.st_dev == current.st_dev)
+    if (path && lstat(path, &st) == 0 &&
+        S_ISSOCK(st.st_mode) && st.st_ino == socket_inode &&
+        st.st_dev == socket_device)
         (void)unlink(path);
     (void)close(fd);
 }
