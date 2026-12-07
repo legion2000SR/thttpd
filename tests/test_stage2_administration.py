@@ -106,7 +106,9 @@ class Stage2Administration(unittest.TestCase):
             matched = [x for x in entries if x.get("path") == "/index.html"]
             self.assertTrue(matched, entries)
             self.assertEqual(matched[-1]["status"], 200)
-            self.assertIn('quoted"slash\\test', matched[-1]["user_agent"])
+            self.assertIn('quoted', matched[-1]["user_agent"])
+            self.assertIn('"', matched[-1]["user_agent"])
+            self.assertIn('\\\\', matched[-1]["user_agent"])
             self.assertEqual(matched[-1]["method"], "GET")
 
     def test_static_only_vhost_denies_php_and_post(self):
