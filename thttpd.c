@@ -1522,6 +1522,16 @@ static void parse_args(int argc, char** argv) {
 }
 
 static void validate_config(void) {
+    if (check_config_only) {
+        if (!do_chroot)
+            fprintf(stderr, "WARNING: chroot=0; use an unprivileged service account and restrict filesystem access.\n");
+        if (no_symlink_check)
+            fprintf(stderr, "WARNING: symlink checks are disabled; only use this with equivalent filesystem confinement.\n");
+        if (user && strcmp(user, "root") == 0)
+            fprintf(stderr, "WARNING: user=root is unsafe; configure a non-root account before starting.\n");
+        if (log_rotate_size && (!logfile || !*logfile))
+            fprintf(stderr, "WARNING: log rotation is configured without logfile; rotation will not run.\n");
+    }
     if (!port_explicitly_set || !listen_protocol) {
         fprintf(stderr, "port and protocol must both be specified (-p PORT -A ipv4|ipv6|both, or in -C config)\n");
         exit(1);
@@ -1573,6 +1583,7 @@ static void read_config(char* filename) {
     int runtime_rc;
     int chroot_seen = 0;
     int explicit_vhost = -1;
+    unsigned long config_line = 0;
 
     loaded_config = filename;
     fp = fopen(filename, "r");
@@ -1582,6 +1593,18 @@ static void read_config(char* filename) {
     }
 
     while (fgets(line, sizeof(line), fp) != (char*) 0) {
+        ++config_line;
+        if (strchr(line, '\n') == NULL && !feof(fp)) {
+            int remaining;
+            /* A truncated directive must never become a valid setting. */
+            remaining = fgetc(fp);
+            if (remaining != EOF) {
+                fprintf(stderr, "%s:%lu: configuration line exceeds %lu bytes\n",
+                        filename, config_line, (unsigned long)(sizeof(line) - 1));
+                fclose(fp);
+                exit(1);
+            }
+        }
         /* One key=value per line; whitespace around either side is allowed.
          * Legacy bare flags such as "nochroot" remain accepted. */
         if ((cp = strchr(line, '#')) != (char*) 0) *cp = '\0';
@@ -1603,7 +1626,7 @@ static void read_config(char* filename) {
         {
             /* Interpret. */
             if ((runtime_rc = runtime_setting(name, value)) != 0) {
-                if (runtime_rc < 0) { fprintf(stderr, "invalid runtime setting: %s\n", name); exit(1); }
+                if (runtime_rc < 0) { fprintf(stderr, "%s:%lu: invalid runtime setting: %s\n", filename, config_line, name); exit(1); }
             } else if (strncmp(name, "tls_", 4) == 0) {
                 /* TLS frontend settings in the same configuration file. */
                 value_required(name, value);
@@ -1678,7 +1701,18 @@ static void read_config(char* filename) {
                 cgi_pattern = e_strdup(value);
             } else if (strcasecmp(name, "cgilimit") == 0) {
                 value_required(name, value);
-                cgi_limit = atoi(value);
+                {
+                    char* end;
+                    long n;
+                    errno = 0;
+                    n = strtol(value, &end, 10);
+                    if (errno || end == value || *end || n < 0 || n > 100000) {
+                        fprintf(stderr, "%s:%lu: invalid cgilimit '%s' (0..100000)\n",
+                                filename, config_line, value);
+                        exit(1);
+                    }
+                    cgi_limit = (int)n;
+                }
             } else if (strcasecmp(name, "cgi_max_upload_mb") == 0) {
                 unsigned long long parsed;
                 char* end;
@@ -1807,10 +1841,21 @@ static void read_config(char* filename) {
                 p3p = e_strdup(value);
             } else if (strcasecmp(name, "max_age") == 0) {
                 value_required(name, value);
-                max_age = atoi(value);
+                {
+                    char* end;
+                    long n;
+                    errno = 0;
+                    n = strtol(value, &end, 10);
+                    if (errno || end == value || *end || n < 0 || n > 31536000) {
+                        fprintf(stderr, "%s:%lu: invalid max_age '%s' (0..31536000 seconds)\n",
+                                filename, config_line, value);
+                        exit(1);
+                    }
+                    max_age = (int)n;
+                }
             } else {
-                (void) fprintf(stderr, "%s: unknown config option '%s'\n",
-                        argv0, name);
+                (void) fprintf(stderr, "%s:%lu: unknown config option '%s'\n",
+                        filename, config_line, name);
                 exit(1);
             }
 
