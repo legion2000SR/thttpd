@@ -142,6 +142,7 @@ class WordPressFastCGITest(unittest.TestCase):
             ("index.html", "STATIC_OK"),
             ("wp-admin/index.php", "<?php echo 'admin'; ?>"),
             ("wp-content/uploads/secret.phtml", "PRIVATE_PHP_SOURCE"),
+            ("wp-content/uploads/evil.php", "<?php echo 'should not run'; ?>"),
         ):
             target = cls.site / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -266,7 +267,8 @@ class WordPressFastCGITest(unittest.TestCase):
         self.assertIn(b"SCRIPT=/wp-admin/index.php", body)
 
     def test_php_like_source_not_served_or_rewritten(self):
-        for path in ("/wp-content/uploads/secret.phtml", "/missing.php"):
+        for path in ("/wp-content/uploads/secret.phtml",
+                     "/wp-content/uploads/evil.php", "/missing.php"):
             with self.subTest(path=path):
                 head, body = self.request(path)
                 self.assertNotIn(b"200", head.splitlines()[0])
