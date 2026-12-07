@@ -248,6 +248,76 @@ class Stage2Administration(unittest.TestCase):
             self.assertGreater(record["bytes_sent_total"], 0)
             self.assertGreaterEqual(record["peak_active"], 1)
 
+    def test_cli_reload_without_extra_arguments(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-cli-reload-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o777)
+            (root / "index.html").write_text("CLI_RELOAD_OK")
+            (root / "index.html").chmod(0o644)
+            log = root / "access.log"
+            pidfile = root / "thttpd.pid"
+            port = self.start_server(root, extra=(
+                f"pidfile={pidfile}\nlogfile={log}\nlog_format=combined\n"
+            ))
+            conf = root / "thttpd.conf"
+            conf.write_text(conf.read_text().replace(
+                "log_format=combined", "log_format=json"
+            ))
+
+            def drop():
+                if os.geteuid() == 0:
+                    user = pwd.getpwnam("nobody")
+                    os.setgroups([])
+                    os.setgid(user.pw_gid)
+                    os.setuid(user.pw_uid)
+
+            result = subprocess.run(
+                [str(SERVER), "-s", "reload"],
+                cwd=root, capture_output=True, timeout=8,
+                preexec_fn=drop if os.name == "posix" else None,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"reload signal sent", result.stdout)
+            for _ in range(50):
+                response = self.request(
+                    port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                )
+                self.assertIn(b"CLI_RELOAD_OK", response)
+                if log.exists() and any(
+                    line.startswith("{") and json.loads(line).get("status") == 200
+                    for line in log.read_text().splitlines() if line.startswith("{")
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("thttpd -s reload did not activate the updated log format")
+
+    def test_cli_reload_rejects_bad_pid_and_other_commands(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-cli-invalid-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o755)
+            pidfile = root / "thttpd.pid"
+            (root / "thttpd.conf").write_text(
+                f"port=8080\nprotocol=ipv4\npidfile={pidfile}\n"
+            )
+            pidfile.write_text("0\n")
+            for arguments in (["-s", "reload"], ["-s", "quit"],
+                              ["-s", "stop"], ["-s", "reload", "-D"]):
+                with self.subTest(arguments=arguments):
+                    result = subprocess.run(
+                        [str(SERVER)] + arguments,
+                        cwd=root, capture_output=True, timeout=8,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+            pidfile.unlink()
+            pidfile.symlink_to(root / "thttpd.conf")
+            result = subprocess.run(
+                [str(SERVER), "-s", "reload"],
+                cwd=root, capture_output=True, timeout=8,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"open pidfile", result.stderr)
+
     def test_native_sighup_reload_single_worker(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-native-single-") as temp:
             root = pathlib.Path(temp)
