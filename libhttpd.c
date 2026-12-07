@@ -204,6 +204,14 @@ static long long atoll(const char* str);
  ** of a hack but it seems to do the right thing.
  */
 static int sub_process = 0;
+/* Opt-in Linux rolling restarts: kernel enforces matching effective UID
+ * across SO_REUSEPORT socket owners. Never fall back silently. */
+static int reuse_port_enabled;
+void httpd_set_reuse_port(int enabled)
+{
+    reuse_port_enabled = enabled != 0;
+}
+
 
 static void check_options(void) {
 #if defined(TILDE_MAP_1) && defined(TILDE_MAP_2)
@@ -392,6 +400,25 @@ static int initialize_listen_socket(httpd_sockaddr* saP) {
         return -1;
     }
     (void) fcntl(listen_fd, F_SETFD, 1);
+
+    /* Explicitly opt in to concurrent, same-UID listener generations.
+     * Without SO_REUSEPORT, a rolling reload cannot bind its replacement. */
+    if (reuse_port_enabled) {
+#ifdef SO_REUSEPORT
+        on = 1;
+        if (setsockopt(listen_fd, SOL_SOCKET, SO_REUSEPORT, (char*)&on,
+                       sizeof(on)) < 0) {
+            syslog(LOG_ERR, "setsockopt SO_REUSEPORT - %m");
+            (void)close(listen_fd);
+            return -1;
+        }
+#else
+        syslog(LOG_ERR, "reuse_port=1 requires SO_REUSEPORT support");
+        (void)close(listen_fd);
+        errno = ENOTSUP;
+        return -1;
+#endif
+    }
 
     /* Allow reuse of local addresses. */
     on = 1;
