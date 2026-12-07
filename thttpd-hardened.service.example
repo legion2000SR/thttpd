@@ -1,6 +1,10 @@
 # Hardened example for a static-only thttpd backend behind a TLS reverse proxy.
 # Review paths, service account and socket permissions before enabling.
 # This example does not enable PHP/CGI; dynamic sites need separate policy.
+# REQUIRED in /etc/thttpd/thttpd.conf: chroot=0, user=thttpd,
+# port=8080, php_enabled=0, and a readable dir=/var/www.
+# A non-root service cannot perform chroot(2). Restrict document root writes.
+# Bind backend to loopback or firewall port 8080 from untrusted networks.
 # Install as /etc/systemd/system/thttpd.service after adapting it.
 [Unit]
 Description=thttpd (hardened static backend)
