@@ -2660,6 +2660,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
 
     /* Check if it's already handled. */
     if (hc->file_address == (char*) 0) {
+        int tind;
         /* HEAD has a complete, length-delimited static response but no
          * file body. Send its headers nonblocking before reusing the fd. */
         if (hc->keep_alive && hc->keepalive_static_response &&
@@ -2673,7 +2674,6 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
             return;
         }
         /* No file address means someone else is handling it. */
-        int tind;
         for (tind = 0; tind < c->numtnums; ++tind)
             throttles[c->tnums[tind]].bytes_since_avg += hc->bytes_sent;
         c->next_byte_index = hc->bytes_sent;
