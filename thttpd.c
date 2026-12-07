@@ -2668,14 +2668,16 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
                           (char*) &on, sizeof(on));
     }
 #ifdef __linux__
-    /* Complete cached 64 KiB responses immediately with writev when the
-     * nonblocking socket has space. This avoids one epoll transition for
-     * the hot single-connection case. On partial writes or EAGAIN the
-     * existing FDW_WRITE path takes over unchanged. Large sendfile
-     * responses retain their original bounded eager dispatch. */
+    /* Only speculate on the 64 KiB writev fast path when this worker
+     * has one active connection. At higher concurrency, spending time on
+     * an eager 64 KiB write can delay other ready sockets and accepts.
+     * Those requests use the existing fair FDW_WRITE dispatch unchanged.
+     * All sendfile response sizes retain their original eager path.
+     * A partial write/EAGAIN still falls back to normal writable events. */
     if (c->max_limit == THROTTLE_NOLIMIT &&
         (hc->sendfile_fd >= 0 ||
-         (hc->sendfile_fd < 0 && hc->file_address != (char*)0 &&
+         (num_connects == 1 && hc->sendfile_fd < 0 &&
+          hc->file_address != (char*)0 &&
           c->end_byte_index - c->next_byte_index == (off_t)65536))) {
         handle_send(c, tvP);
         if (hc->sendfile_fd >= 0 && c->conn_state == CNST_SENDING &&
