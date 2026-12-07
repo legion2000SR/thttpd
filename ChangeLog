@@ -8,6 +8,8 @@ changes remain in their own section.
 2026-12-07  Stage 2 administration work (draft PR #47; not yet merged)
   - Add opt-in same-UID Unix-domain aggregate monitoring with shared
     atomic counters and worker-crash active-count reconciliation.
+  - Add built-in `thttpd -s reload` with secure PID-file checks.
+    No external script, manual signal command or secondary daemon start.
   - Add native SIGHUP configuration reload with a strict log_format and
     stats_format whitelist. Supervisor validates first, then signals workers.
     Immutable changes are rejected; no script or external controller required.
