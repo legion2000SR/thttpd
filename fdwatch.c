@@ -314,6 +314,29 @@ fdwatch_del_fd( int fd )
     fd_data[fd] = (void*) 0;
 }
 
+/* Forget an fd that will be closed immediately. Linux epoll drops the
+ * interest automatically when the final descriptor reference is closed.
+ * Only use this API when the caller has established that CGI children
+ * cannot retain duplicates of this accepted socket. Ordinary removal,
+ * pausing and lingering still use fdwatch_del_fd(). */
+void
+fdwatch_retire_closing_fd( int fd )
+{
+#ifdef HAVE_EPOLL
+    if ( fd < 0 || fd >= nfiles || fd_rw[fd] == -1 )
+    {
+        syslog( LOG_ERR, "invalid closing fd (%d) in fdwatch", fd );
+        return;
+    }
+    fd_rw[fd] = -1;
+    fd_data[fd] = (void*) 0;
+    /* Discard cached readiness even if the numeric fd is reused later. */
+    fdwatch_reset_fd(fd);
+#else
+    fdwatch_del_fd(fd);
+#endif
+}
+
 /* Do the watch.  Return value is the number of descriptors that are ready,
 ** or 0 if the timeout expired, or -1 on errors.  A timeout of INFTIM means
 ** wait indefinitely.

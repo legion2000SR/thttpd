@@ -4,6 +4,7 @@ Run after building: python3 tests/test_http_regression.py
 Requires an available non-root account when invoked as root.
 """
 import os
+from concurrent.futures import ThreadPoolExecutor
 import pathlib
 import pwd
 import socket
@@ -148,6 +149,76 @@ class HTTPRegression(unittest.TestCase):
             self.assertEqual(body, expected)
             self.assertIn(b'206' if header else b'200',
                           head.split(b'\r\n', 1)[0])
+
+    def test_large_cached_file_replacement(self):
+        """Hot sendfile descriptors must not serve a replaced pathname."""
+        path = self.root / 'cache-replace.bin'
+        request = (b'GET /cache-replace.bin HTTP/1.1\r\n'
+                   b'Host: localhost\r\n\r\n')
+        for generation in range(4):
+            data = bytes([65 + generation]) * (1024 * 1024)
+            replacement = self.root / 'cache-replace.tmp'
+            replacement.write_bytes(data)
+            replacement.chmod(0o644)
+            os.replace(replacement, path)
+            for _ in range(3):
+                response = self.request(request)
+                head, sep, body = response.partition(b'\r\n\r\n')
+                self.assertTrue(sep)
+                self.assertIn(b'200', head.split(b'\r\n', 1)[0])
+                self.assertEqual(body, data)
+
+    def test_simultaneous_hot_file_requests(self):
+        """Many clients may borrow one pinned backing fd simultaneously."""
+        data = bytes(range(256)) * 4096
+        target = self.root / 'hot-borrowed.bin'
+        target.write_bytes(data)
+        target.chmod(0o644)
+        request = (b'GET /hot-borrowed.bin HTTP/1.1\r\n'
+                   b'Host: localhost\r\n\r\n')
+        # Populate the mmap cache before overlapping requests.
+        self.assertEqual(self.request(request).partition(b'\r\n\r\n')[2], data)
+
+        def fetch(_):
+            raw = self.request(request)
+            head, marker, body = raw.partition(b'\r\n\r\n')
+            return head, marker, body
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for head, marker, body in pool.map(fetch, range(18)):
+                self.assertTrue(marker)
+                self.assertIn(b'200', head.split(b'\r\n', 1)[0])
+                self.assertEqual(body, data)
+
+    def test_repeated_short_lived_connection_cleanup(self):
+        # Rapid descriptor reuse must not resurrect closed epoll events.
+        for i in range(90):
+            response = self.request(
+                b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            head, sep, body = response.partition(b'\r\n\r\n')
+            self.assertTrue(sep)
+            self.assertIn(b'200', head.split(b'\r\n', 1)[0])
+            self.assertEqual(body, b'REGRESSION_OK\n')
+
+
+    def test_multi_megabyte_transfer(self):
+        # More than one sendfile chunk; include an unaligned HTTP range.
+        data = bytes(range(256)) * (4 * 1024 * 1024 // 256)
+        path = self.root / 'multichunk.bin'
+        path.write_bytes(data)
+        path.chmod(0o644)
+        for headers, expected in (
+            (b'', data),
+            (b'Range: bytes=100-3145827\r\n', data[100:3145828]),
+        ):
+            raw = self.request(b'GET /multichunk.bin HTTP/1.1\r\n'
+                               b'Host: localhost\r\n' + headers + b'\r\n')
+            head, sep, body = raw.partition(b'\r\n\r\n')
+            self.assertTrue(sep)
+            self.assertIn(b'206' if headers else b'200',
+                          head.split(b'\r\n', 1)[0])
+            self.assertEqual(body, expected)
+
 
     def test_aborted_large_response_does_not_strand_worker(self):
         data = b'x' * (1024 * 1024)

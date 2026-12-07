@@ -1,6 +1,6 @@
 /* mmc.h - header file for mmap cache package
 **
-** Copyright © 1998,2014 by Jef Poskanzer <jef@mail.acme.com>.
+** Copyright Â© 1998,2014 by Jef Poskanzer <jef@mail.acme.com>.
 ** All rights reserved.
 **
 ** Redistribution and use in source and binary forms, with or without
@@ -39,6 +39,12 @@ void* mmc_map( char* filename, struct stat* sbP, struct timeval* nowP );
 ** Same for the current time.
 */
 void mmc_unmap( void* addr, struct stat* sbP, struct timeval* nowP );
+
+#ifdef __linux__
+/* Borrow a validated large-file descriptor while the caller holds the map.
+ * Never close the returned fd; mmc_unmap() releases the map reference. */
+int mmc_get_cached_fd(void* addr, struct stat* sbP);
+#endif
 
 /* Clean up the mmc package, freeing any unused storage.
 ** This should be called periodically, say every five minutes.

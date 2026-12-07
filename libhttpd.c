@@ -1942,6 +1942,7 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     hc->should_linger = 0;
     hc->file_address = (char*) 0;
     hc->sendfile_fd = -1;
+    hc->sendfile_fd_borrowed = 0;
     return GC_OK;
 }
 
@@ -2678,9 +2679,12 @@ static void de_dotdot(char* file) {
 void httpd_close_conn(httpd_conn* hc, struct timeval* nowP) {
     make_log_entry(hc, nowP);
     if (hc->sendfile_fd >= 0) {
-        (void) close(hc->sendfile_fd);
+        /* Cached descriptors are owned by the pinned mmap entry. */
+        if (!hc->sendfile_fd_borrowed)
+            (void) close(hc->sendfile_fd);
         hc->sendfile_fd = -1;
     }
+    hc->sendfile_fd_borrowed = 0;
 
     if (hc->file_address != (char*) 0) {
         mmc_unmap(hc->file_address, &(hc->sb), nowP);

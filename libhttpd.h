@@ -145,7 +145,8 @@ typedef struct {
     int should_linger;
     struct stat sb;
     int conn_fd;
-    int sendfile_fd;  /* -1 unopened, -2 unavailable; owned by this connection */
+    int sendfile_fd;  /* -1 unopened, -2 unavailable */
+    int sendfile_fd_borrowed;  /* pinned mmap cache owns the backing fd */
     char* file_address;
     } httpd_conn;
 
