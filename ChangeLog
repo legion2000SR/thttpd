@@ -11,8 +11,8 @@ changes remain in their own section.
   - Add opt-in Linux SO_REUSEPORT and a verified rolling replacement
     controller: configuration preflight, candidate-specific health probe,
     rollback before old-worker drain, and no destructive rollback afterward.
-  - Rolling reload currently supports loopback IPv4 only and is not an
-    instantaneous atomic policy switch.
+  - Rolling reload verifies each requested IPv4/IPv6 listener and refuses
+    partial family binding; it is not an instantaneous atomic policy switch.
   - Add opt-in escaped newline-delimited JSON access logs and structured
     per-worker syslog statistics while retaining original default formats.
   - Defer SIGUSR2 logging outside signal handlers; supervisor forwards
