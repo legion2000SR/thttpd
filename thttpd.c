@@ -65,6 +65,9 @@
 #define _XOPEN_SOURCE 500
 #include <signal.h>
 
+#include "admin_metrics.h"
+#include "native_reload.h"
+#include "server_control.h"
 #include "fdwatch.h"
 #include "libhttpd.h"
 #include "mmc.h"
@@ -87,6 +90,7 @@ static size_t title_capacity;
  * ./thttpd have room for a complete listener title.  The padding is removed
  * from argc before normal option parsing and never exposed to the server. */
 static int thttpd_title_had_padding;
+static int thttpd_title_initialized;
 static void
 thttpd_title_reserve(int *argc, char ***argv)
 {
@@ -155,6 +159,7 @@ thttpd_title_init(int argc, char **argv)
         if (!env_copy[i]) { title_capacity = 0; return; }
     }
     environ = env_copy;
+    thttpd_title_initialized = 1;
 #else
     (void)argc; (void)argv;
 #endif
@@ -210,7 +215,12 @@ static char* hostname;
 static char* pidfile;
 static int worker_count = 1;
 static volatile sig_atomic_t supervisor_stop = 0;
-static void supervisor_signal(int sig) { (void)sig; supervisor_stop = 1; }
+static volatile sig_atomic_t supervisor_graceful = 0;
+static void supervisor_signal(int sig) {
+    /* A later SIGTERM/SIGINT must override an earlier graceful drain. */
+    supervisor_graceful = (sig == SIGUSR1);
+    supervisor_stop = 1;
+}
 static char* user;
 static char* charset;
 static char* p3p;
@@ -365,6 +375,15 @@ long stats_connections;
 off_t stats_bytes;
 int stats_simultaneous;
 
+static volatile sig_atomic_t got_usr2, supervisor_stats;
+static volatile sig_atomic_t supervisor_hup;
+static void supervisor_handle_hup(int sig) { (void)sig; supervisor_hup = 1; }
+static int structured_stats = 0;
+static int reuse_port_enabled = 0;
+static char* metrics_socket;
+static int metrics_fd = -1;
+static int static_only_vhost_count = 0;
+static void supervisor_usr2(int sig) { (void)sig; supervisor_stats = 1; }
 static volatile int got_hup, got_usr1, watchdog_flag;
 
 /* Forwards. */
@@ -373,6 +392,7 @@ static void usage(void);
 static void read_config(char* filename);
 static void load_default_config(void);
 static void validate_config(void);
+static int structured_access_logs = 0;
 static int check_config_only = 0;
 static const char* loaded_config = (const char*) 0;
 static void value_required(char* name, char* value);
@@ -480,18 +500,8 @@ static void handle_hup(int sig) {
 static void handle_usr1(int sig) {
     /* Don't need to set up the handler again, since it's a one-shot. */
 
-    if (num_connects == 0) {
-        /* If there are no active connections we want to exit immediately
-         ** here.  Not only is it faster, but without any connections the
-         ** main loop won't wake up until the next new connection.
-         */
-        shut_down();
-        syslog(LOG_NOTICE, "exiting");
-        closelog();
-        exit(0);
-    }
-
-    /* Otherwise, just set a flag that we got the signal. */
+    /* Defer listener removal and shutdown until the event loop.
+     * close(), syslog() and exit() are unsafe in a signal handler. */
     got_usr1 = 1;
 
     /* Don't need to restore old errno, since we didn't do any syscalls. */
@@ -506,7 +516,8 @@ static void handle_usr2(int sig) {
     (void) signal(SIGUSR2, handle_usr2);
 #endif /* ! HAVE_SIGSET */
 
-    logstats((struct timeval*) 0);
+    /* Syslog, time and floating point are not signal-safe. */
+    got_usr2 = 1;
 
     /* Restore previous errno. */
     errno = oerrno;
@@ -707,6 +718,16 @@ int main(int argc, char** argv) {
     int gotv4, gotv6;
     struct timeval tv;
 
+    /* Management mode must not parse or launch a new server instance.
+     * Exactly this interface is supported: thttpd -s reload. */
+    if (argc > 1 && strcmp(argv[1], "-s") == 0) {
+        if (argc != 3 || strcmp(argv[2], "reload") != 0) {
+            fprintf(stderr, "usage: thttpd -s reload\n");
+            return 1;
+        }
+        return thttpd_signal_reload();
+    }
+
     /* Configuration checks do not need writable process titles.
      * Avoid allocating copies of argv/environ for this short-lived path. */
     {
@@ -720,6 +741,9 @@ int main(int argc, char** argv) {
 #ifdef __linux__
             if (thttpd_title_had_padding && argc > 1 && strlen(argv[argc - 1]) == 511 &&
                 strspn(argv[argc - 1], " ") == 511) {
+                /* The re-exec padding argument is never used after parsing. */
+                if (thttpd_title_initialized)
+                    free(argv[argc - 1]);
                 --argc;
                 argv[argc] = NULL;
             }
@@ -746,6 +770,13 @@ int main(int argc, char** argv) {
                loaded_config ? loaded_config : "(command line)", (unsigned)port,
                listen_protocol == 4 ? "ipv4" : listen_protocol == 6 ? "ipv6" : "both", worker_count, do_chroot, user);
         return 0;
+    }
+
+    /* Pin the configuration directory and baseline before chroot and
+     * privilege drop so native reload can read atomically replaced files. */
+    if (native_reload_init(loaded_config) < 0) {
+        perror("native reload configuration snapshot");
+        exit(1);
     }
 
     /* Read zone info now, in case we chroot(). */
@@ -869,6 +900,11 @@ int main(int argc, char** argv) {
         }
     }
 #endif /* USE_USER_DIR */
+
+    if (do_vhost && httpd_validate_named_vhost_roots() != 0) {
+        fprintf(stderr, "%s: ERROR: a named vhost root is missing, not a directory, or is a symlink\n", argv0);
+        return 1;
+    }
 
     /* Get current directory and retain the pre-chroot serving path for ps. */
     if (!getcwd(cwd, sizeof(cwd) - 1)) {
@@ -1053,11 +1089,15 @@ int main(int argc, char** argv) {
 #endif /* HAVE_SIGSET */
     got_hup = 0;
     got_usr1 = 0;
+    got_usr2 = 0;
     watchdog_flag = 0;
     (void) alarm(OCCASIONAL_TIME * 3);
 
     /* Initialize the timer package. */
     tmr_init();
+
+    httpd_set_structured_logs(structured_access_logs);
+    httpd_set_reuse_port(reuse_port_enabled);
 
     /* Initialize the HTTP layer.  Got to do this before giving up root,
      ** so that we can bind to a privileged port.
@@ -1152,11 +1192,25 @@ int main(int argc, char** argv) {
 
     /* Shared DDoS accounting was initialized before chroot and is inherited. */
 
+    /* Monitoring is off unless explicitly enabled. With one worker, an
+     * opted-in metrics socket also enables a small unprivileged supervisor. */
+    if (metrics_socket) {
+        if (admin_metrics_shared_init() < 0) {
+            perror("metrics shared counters");
+            exit(1);
+        }
+        metrics_fd = admin_metrics_listen(metrics_socket);
+        if (metrics_fd < 0) {
+            perror("metrics_socket");
+            exit(1);
+        }
+    }
+
     /* Prefork event-loop workers. The supervisor retains the PID file and
      * monitors the workers; every child shares the already-bound listeners.
      * DDoS request and active-connection limits are shared across workers.
      */
-    if (worker_count > 1) {
+    if (worker_count > 1 || metrics_socket) {
         thttpd_set_title("thttpd: %s [listener:%u] [root:%s]", process_executable, (unsigned)port, process_docroot);
         pid_t *children = calloc((size_t)worker_count, sizeof(*children));
         int i, alive = 0;
@@ -1166,6 +1220,7 @@ int main(int argc, char** argv) {
             if (child < 0) { perror("fork worker"); supervisor_stop = 1; break; }
             if (child == 0) {
                 worker_slot = i;
+                if (metrics_fd >= 0) { (void)close(metrics_fd); metrics_fd = -1; }
                 thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
                 free(children);
                 if (fdwatch_after_fork() < 0) _exit(1);
@@ -1177,20 +1232,52 @@ int main(int argc, char** argv) {
         }
         if (i == worker_count || supervisor_stop) {
             int status, shutting_down = supervisor_stop;
+            int graceful_notified = 0;
             time_t restart_window = time(NULL);
             unsigned int restarts = 0;
+            signal(SIGHUP, supervisor_handle_hup);
             signal(SIGTERM, supervisor_signal);
             signal(SIGINT, supervisor_signal);
             signal(SIGUSR1, supervisor_signal);
             signal(SIGCHLD, SIG_DFL);
             signal(SIGALRM, SIG_IGN);
+            signal(SIGUSR2, supervisor_usr2);
             /* Supervisor retains listeners for crash-restarted workers. */
             while (alive > 0) {
                 pid_t done;
                 if (supervisor_stop && !shutting_down) shutting_down = 1;
-                if (shutting_down) {
+                if (supervisor_hup) {
+                    int new_access = structured_access_logs;
+                    int new_stats = structured_stats;
+                    supervisor_hup = 0;
+                    if (native_reload_apply(&new_access, &new_stats) < 0) {
+                        syslog(LOG_ERR, "SIGHUP: configuration changed outside live-safe log/stats settings; keeping existing workers");
+                    } else {
+                        structured_access_logs = new_access;
+                        structured_stats = new_stats;
+                        for (i = 0; i < worker_count; ++i)
+                            if (children[i] > 0) (void)kill(children[i], SIGHUP);
+                        syslog(LOG_NOTICE, "SIGHUP: applied log_format/stats_format and reopened worker logs");
+                    }
+                }
+                if (metrics_fd >= 0)
+                    admin_metrics_serve(metrics_fd, (unsigned)worker_count, getpid());
+                if (supervisor_stats) {
+                    supervisor_stats = 0;
                     for (i = 0; i < worker_count; ++i)
-                        if (children[i] > 0) kill(children[i], SIGTERM);
+                        if (children[i] > 0) (void)kill(children[i], SIGUSR2);
+                }
+                if (shutting_down) {
+                    if (supervisor_graceful) {
+                        if (!graceful_notified) {
+                            for (i = 0; i < worker_count; ++i)
+                                if (children[i] > 0) (void)kill(children[i], SIGUSR1);
+                            graceful_notified = 1;
+                        }
+                    } else {
+                        for (i = 0; i < worker_count; ++i)
+                            if (children[i] > 0) (void)kill(children[i], SIGTERM);
+                    }
                 }
                 done = waitpid(-1, &status, WNOHANG);
                 if (done == 0) {
@@ -1207,6 +1294,7 @@ int main(int argc, char** argv) {
                     if (children[i] != done) continue;
                     children[i] = 0;
                     --alive;
+                    admin_metrics_reset_worker(i);
 #if DDOS_ENABLED
                     ddos_reset_slot(i);
 #endif
@@ -1220,6 +1308,7 @@ int main(int argc, char** argv) {
                             pid_t child = fork();
                             if (child == 0) {
                                 worker_slot = i;
+                                if (metrics_fd >= 0) { (void)close(metrics_fd); metrics_fd = -1; }
                                 thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
                                 free(children);
                                 signal(SIGTERM, handle_term);
@@ -1227,6 +1316,7 @@ int main(int argc, char** argv) {
                                 signal(SIGCHLD, handle_chld);
                                 signal(SIGALRM, handle_alrm);
                                 signal(SIGUSR1, handle_usr1);
+                                signal(SIGUSR2, handle_usr2);
                                 (void) alarm(OCCASIONAL_TIME * 3);
                                 if (fdwatch_after_fork() < 0) _exit(1);
                                 goto worker_event_loop;
@@ -1244,9 +1334,11 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
+            if (metrics_fd >= 0)
+                admin_metrics_cleanup(metrics_fd, metrics_socket);
             free(children);
             closelog();
-            exit(shutting_down ? 1 : 0);
+            exit(shutting_down && !supervisor_graceful ? 1 : 0);
         }
         /* Workers enter their event loop here; restarted workers join here too. */
 worker_event_loop: ;
@@ -1289,10 +1381,36 @@ worker_event_loop: ;
     /* Main loop. */
     (void) gettimeofday(&tv, (struct timezone*) 0);
     while ((!terminate) || num_connects > 0) {
+        if (got_usr1 && !terminate) {
+            terminate = 1;
+            if (hs != (httpd_server*) 0) {
+                if (hs->listen4_fd != -1)
+                    fdwatch_del_fd(hs->listen4_fd);
+                if (hs->listen6_fd != -1)
+                    fdwatch_del_fd(hs->listen6_fd);
+                httpd_unlisten(hs);
+            }
+        }
+        if (terminate && num_connects == 0)
+            break;
+        if (got_usr2) {
+            got_usr2 = 0;
+            logstats((struct timeval*) 0);
+        }
         /* Do we need to re-open the log file? */
         if (got_hup) {
-            re_open_logfile();
+            int new_access = structured_access_logs;
+            int new_stats = structured_stats;
             got_hup = 0;
+            if (native_reload_apply(&new_access, &new_stats) < 0) {
+                syslog(LOG_ERR, "SIGHUP: rejecting non-live-safe configuration change");
+            } else {
+                structured_access_logs = new_access;
+                structured_stats = new_stats;
+                httpd_set_structured_logs(structured_access_logs);
+                syslog(LOG_NOTICE, "SIGHUP: applied native log_format/stats_format reload");
+            }
+            re_open_logfile();
         }
         if ( hs != (httpd_server*) 0 ) {
             if (hs->listen4_fd != -1)
@@ -1351,16 +1469,6 @@ worker_event_loop: ;
         }
         tmr_run(&tv);
 
-        if (got_usr1 && !terminate) {
-            terminate = 1;
-            if (hs != (httpd_server*) 0) {
-                if (hs->listen4_fd != -1)
-                    fdwatch_del_fd(hs->listen4_fd);
-                if (hs->listen6_fd != -1)
-                    fdwatch_del_fd(hs->listen6_fd);
-                httpd_unlisten(hs);
-            }
-        }
     }
 
     /* The main loop terminated. */
@@ -1532,6 +1640,10 @@ static void parse_args(int argc, char** argv) {
 }
 
 static void validate_config(void) {
+    if (static_only_vhost_count && !do_vhost) {
+        fprintf(stderr, "vhost_static_only requires vhost=1; refusing unenforced policy\n");
+        exit(1);
+    }
     if (check_config_only) {
         if (!do_chroot)
             fprintf(stderr, "WARNING: chroot=0; use an unprivileged service account and restrict filesystem access.\n");
@@ -1559,8 +1671,9 @@ static void usage(void) {
             "usage:  %s [-C configfile] [-p port] [-A ipv4|ipv6|both] [-W workers] [-d dir] [-r|-nor]"
             " [-dd data_dir] [-s|-nos] [-v|-nov] [-g|-nog] [-u user]"
             " [-c cgipat] [-t throttles] [-h host] [-l logfile] [-i pidfile]"
-            " [-T charset] [-P P3P] [-M maxage] [--check-config] [-V] [-D]\n",
-            argv0);
+            " [-T charset] [-P P3P] [-M maxage] [--check-config] [-V] [-D]\n"
+            "       %s -s reload\n",
+            argv0, argv0);
     exit(1);
 }
 
@@ -1755,6 +1868,41 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "host") == 0) {
                 value_required(name, value);
                 hostname = e_strdup(value);
+            } else if (strcasecmp(name, "reuse_port") == 0) {
+                value_required(name, value);
+                if (strcmp(value, "0") == 0) reuse_port_enabled = 0;
+                else if (strcmp(value, "1") == 0) reuse_port_enabled = 1;
+                else {
+                    fprintf(stderr, "%s:%lu: reuse_port must be 0 or 1\n",
+                            filename, config_line);
+                    exit(1);
+                }
+            } else if (strcasecmp(name, "metrics_socket") == 0) {
+                value_required(name, value);
+                if (value[0] != '/' || strlen(value) >= 108) {
+                    fprintf(stderr, "%s:%lu: metrics_socket must be an absolute Unix socket path shorter than 108 bytes\n",
+                            filename, config_line);
+                    exit(1);
+                }
+                metrics_socket = e_strdup(value);
+            } else if (strcasecmp(name, "stats_format") == 0) {
+                value_required(name, value);
+                if (strcasecmp(value, "text") == 0) structured_stats = 0;
+                else if (strcasecmp(value, "json") == 0) structured_stats = 1;
+                else {
+                    fprintf(stderr, "%s:%lu: invalid stats_format '%s' (text|json)\n",
+                            filename, config_line, value);
+                    exit(1);
+                }
+            } else if (strcasecmp(name, "log_format") == 0) {
+                value_required(name, value);
+                if (strcasecmp(value, "combined") == 0) structured_access_logs = 0;
+                else if (strcasecmp(value, "json") == 0) structured_access_logs = 1;
+                else {
+                    fprintf(stderr, "%s:%lu: invalid log_format '%s' (combined|json)\n",
+                            filename, config_line, value);
+                    exit(1);
+                }
             } else if (strcasecmp(name, "logfile") == 0) {
                 value_required(name, value);
                 logfile = e_strdup(value);
@@ -1801,6 +1949,14 @@ static void read_config(char* filename) {
                 if (httpd_set_error_page(status, value) != 0) {
                     fprintf(stderr, "invalid custom error page path or status\n"); exit(1);
                 }
+            } else if (strcasecmp(name, "vhost_static_only") == 0) {
+                value_required(name, value);
+                if (httpd_add_static_only_vhost(value) != 0) {
+                    fprintf(stderr, "%s:%lu: invalid or duplicate vhost_static_only '%s'\n",
+                            filename, config_line, value);
+                    exit(1);
+                }
+                ++static_only_vhost_count;
             } else if (strcasecmp(name, "vhost_map") == 0) {
                 char* separator;
                 value_required(name, value);
@@ -2255,6 +2411,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         fdwatch_add_fd(c->hc->conn_fd, c, FDW_READ);
 
         ++stats_connections;
+        admin_metrics_accepted(worker_slot);
         if (num_connects > stats_simultaneous)
             stats_simultaneous = num_connects;
     }
@@ -2856,6 +3013,7 @@ static void clear_connection(connecttab* c, struct timeval* tvP) {
 
 static void really_clear_connection(connecttab* c, struct timeval* tvP) {
     stats_bytes += c->hc->bytes_sent;
+    admin_metrics_completed((long long)c->hc->bytes_sent, worker_slot);
     if (c->conn_state != CNST_PAUSING) {
         /* Forked CGI children may hold another reference to a client fd.
          * Retain explicit removal if there are active CGI children. */
@@ -2973,13 +3131,25 @@ static void logstats(struct timeval* nowP) {
 
 /* Generate debugging statistics syslog message. */
 static void thttpd_logstats(long secs) {
-    if (secs > 0)
-        syslog(LOG_NOTICE,
-                "  thttpd - %ld connections (%g/sec), %d max simultaneous,"
-                " %lld bytes (%g/sec), %d httpd_conns allocated",
-                stats_connections, (float) stats_connections / secs,
-                stats_simultaneous, (long long) stats_bytes,
-                (float) stats_bytes / secs, httpd_conn_count);
+    if (secs > 0) {
+        if (structured_stats)
+            syslog(LOG_NOTICE,
+                    "{\"event\":\"thttpd.stats\",\"pid\":%ld,\"interval_seconds\":%ld,"
+                    "\"connections\":%ld,\"connections_per_second\":%.3f,"
+                    "\"peak_simultaneous\":%d,\"bytes\":%lld,"
+                    "\"bytes_per_second\":%.3f,\"connection_structs\":%d}",
+                    (long)getpid(), secs, stats_connections,
+                    (double)stats_connections / secs, stats_simultaneous,
+                    (long long)stats_bytes, (double)stats_bytes / secs,
+                    httpd_conn_count);
+        else
+            syslog(LOG_NOTICE,
+                    "  thttpd - %ld connections (%g/sec), %d max simultaneous,"
+                    " %lld bytes (%g/sec), %d httpd_conns allocated",
+                    stats_connections, (float) stats_connections / secs,
+                    stats_simultaneous, (long long) stats_bytes,
+                    (float) stats_bytes / secs, httpd_conn_count);
+    }
     stats_connections = 0;
     stats_bytes = 0;
     stats_simultaneous = 0;

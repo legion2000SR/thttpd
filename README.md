@@ -1,9 +1,99 @@
 # thttpd 2.26-L2K
 
+## December 2026 improvements
+
+## Stage 2 administration features (in development)
+
+### Private aggregate metrics
+
+Opt in with `metrics_socket=/run/thttpd/admin.sock`. The unprivileged
+supervisor binds a local Unix-domain socket, mode 0600, accepting only peers
+whose effective UID matches the worker account. Its parent directory must be
+owned by root or the worker account, and not writable by group or others.
+No HTTP endpoint or TCP listener is exposed. A client receives one JSON
+object containing `accepted_total`, `completed_total`,
+`bytes_sent_total`, `active`, `peak_active`, and worker count. Counters
+are shared atomically between workers, with leaked active counts reset after
+worker death. The feature is opt-in; its overhead is absent by default.
+
+The socket path is interpreted **inside the chroot** when chroot is enabled.
+Create its directory and grant the unprivileged worker permission to bind the
+socket. With `workers=1`, enabling metrics starts a small supervisor process.
+
+### Native SIGHUP configuration reload
+
+Reload the running thttpd supervisor with exactly this command:
+
+```sh
+thttpd -s reload
+```
+
+This sends SIGHUP internally. No manual `kill`, Python script, external
+controller, separate service or additional command arguments are needed.
+
+Configure an **absolute** `pidfile=/run/thttpd.pid` in the normal
+`/etc/thttpd/thttpd.conf`, or in `./thttpd.conf` when using a
+local configuration. The running daemon must have successfully created that
+PID file on startup. The command checks PID-file ownership, permissions and
+syntax and reports when the signal was sent; this is not an acknowledgment
+that the new configuration was accepted. Check server logs for the outcome.
+
+The native, live-safe changes are currently `log_format` (`combined` or
+`json`) and `stats_format` (`text` or `json`). SIGHUP also reopens
+access log files as before. Comments and whitespace can be edited freely.
+
+For safety, a change to any other directive (including ports, document
+roots, permissions, CGI/PHP, vhost maps, worker count, DDoS limits,
+TLS settings, or socket paths) causes the reload to be **rejected**.
+The old configuration stays active. This intentionally avoids half-applied
+security settings or attempts to escape an already established chroot.
+The daemon keeps a read-only descriptor for the original configuration
+**file**, not its parent directory, across chroot and privilege drop.
+This preserves filesystem isolation. Native SIGHUP reload reads in-place
+edits to that inode. Editors that atomically replace the file via rename
+create a new inode; use a controlled restart in that case. The file must
+remain a regular, non-group/world-writable file.
+
+Use the existing service manager or a controlled restart to apply the
+immutable settings. A fully atomic all-setting in-process replacement
+across privilege boundaries is not supported.
+
+The `reuse_port` option remains available for external Linux process
+orchestrators, but is not required for native SIGHUP configuration reload.
+
+Access logs can use newline-delimited JSON instead of combined format by setting
+`log_format=json`. This adds an epoch timestamp, client address, host, method,
+path, protocol, status, bytes sent and escaped request metadata. The default
+remains `log_format=combined`; every JSON record is flushed to the access
+log so downstream log collectors can read it promptly. As with other logging,
+disable unneeded request metadata for privacy-sensitive deployments.
+
+Set `stats_format=json` for machine-readable syslog metrics. `SIGUSR2`
+requests a snapshot without running syslog in the signal handler. In a
+multiworker deployment, signal the supervisor process; it relays the snapshot
+request to its workers. These statistics represent each worker's interval, not
+a globally aggregated figure. The default remains `stats_format=text`.
+
+A virtual host can opt out of script execution with
+`vhost_static_only=example.com`. This denies POST, CGI and PHP on that host,
+while allowing ordinary static GET/HEAD. The directive may be repeated for
+different hostnames and requires `vhost=1`. Explicit named virtual-host roots
+must exist as real directories when the daemon starts; symlinked roots are
+rejected to prevent cross-site path traversal.
+
+**Graceful drain:** Send SIGUSR1 to the supervisor to stop accepting new
+connections and allow workers to finish current requests before shutdown.
+This also works in single-worker mode and does not depend on systemd.
+
+After building, run `python3 tests/test_stage2_administration.py` for JSON
+logging and per-vhost isolation regression coverage. These changes do not
+enable HTTP/1.1 persistent connections or change default log formatting.
+
+
 A lightweight HTTP server based on thttpd 2.26, with IPv4/IPv6, prefork workers, CGI, experimental PHP-FPM support and an optional OpenSSL frontend. See `COPYING` for licensing, `AUTHORS` for credits and `ChangeLog` for development history.
 
 
-## December 2026 improvements
+
 
 The performance and safety changes from [PR #38](https://github.com/legion2000SR/thttpd/pull/38), [#40](https://github.com/legion2000SR/thttpd/pull/40), [#42](https://github.com/legion2000SR/thttpd/pull/42), [#43](https://github.com/legion2000SR/thttpd/pull/43) and [#44](https://github.com/legion2000SR/thttpd/pull/44) are merged into `master` as of 7 December 2026.
 

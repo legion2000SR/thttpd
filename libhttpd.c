@@ -204,6 +204,14 @@ static long long atoll(const char* str);
  ** of a hack but it seems to do the right thing.
  */
 static int sub_process = 0;
+/* Opt-in Linux rolling restarts: kernel enforces matching effective UID
+ * across SO_REUSEPORT socket owners. Never fall back silently. */
+static int reuse_port_enabled;
+void httpd_set_reuse_port(int enabled)
+{
+    reuse_port_enabled = enabled != 0;
+}
+
 
 static void check_options(void) {
 #if defined(TILDE_MAP_1) && defined(TILDE_MAP_2)
@@ -340,6 +348,17 @@ httpd_initialize(char* hostname, httpd_sockaddr* sa4P, httpd_sockaddr* sa6P,
         hs->listen4_fd = -1;
     else
         hs->listen4_fd = initialize_listen_socket(sa4P);
+    /* A replacement generation must bind *every* requested address family
+     * before the old generation can be drained.  Ordinary startup retains
+     * the legacy tolerance for partially available address families. */
+    if (reuse_port_enabled &&
+        ((sa4P && hs->listen4_fd < 0) || (sa6P && hs->listen6_fd < 0))) {
+        syslog(LOG_ERR, "reuse_port handoff requires every configured listener");
+        if (hs->listen4_fd >= 0) (void)close(hs->listen4_fd);
+        if (hs->listen6_fd >= 0) (void)close(hs->listen6_fd);
+        free_httpd_server(hs);
+        return (httpd_server*)0;
+    }
     /* Linux copies TCP_NODELAY from the listening socket at accept time.
      * One successful setsockopt per listener can replace one per response.
      * Remember failures per address family and retain the old per-client
@@ -392,6 +411,25 @@ static int initialize_listen_socket(httpd_sockaddr* saP) {
         return -1;
     }
     (void) fcntl(listen_fd, F_SETFD, 1);
+
+    /* Explicitly opt in to concurrent, same-UID listener generations.
+     * Without SO_REUSEPORT, a rolling reload cannot bind its replacement. */
+    if (reuse_port_enabled) {
+#ifdef SO_REUSEPORT
+        on = 1;
+        if (setsockopt(listen_fd, SOL_SOCKET, SO_REUSEPORT, (char*)&on,
+                       sizeof(on)) < 0) {
+            syslog(LOG_ERR, "setsockopt SO_REUSEPORT - %m");
+            (void)close(listen_fd);
+            return -1;
+        }
+#else
+        syslog(LOG_ERR, "reuse_port=1 requires SO_REUSEPORT support");
+        (void)close(listen_fd);
+        errno = ENOTSUP;
+        return -1;
+#endif
+    }
 
     /* Allow reuse of local addresses. */
     on = 1;
@@ -1509,10 +1547,52 @@ struct named_vhost {
 static struct named_vhost* named_vhosts;
 static char* named_vhost_default;
 
+/* Static-only hosts disallow CGI and PHP execution.  These policies are
+ * built at startup and inherited read-only by prefork workers. */
+struct static_only_host {
+    char* hostname;
+    struct static_only_host* next;
+};
+static struct static_only_host* static_only_hosts;
+
+int httpd_add_static_only_vhost(const char* hostname)
+{
+    struct static_only_host* entry;
+    struct static_only_host* it;
+    if (!hostname || !valid_vhost_name(hostname))
+        return -1;
+    for (it = static_only_hosts; it; it = it->next)
+        if (strcasecmp(hostname, it->hostname) == 0)
+            return -1;
+    entry = calloc(1, sizeof(*entry));
+    if (!entry) return -1;
+    entry->hostname = strdup(hostname);
+    if (!entry->hostname) {
+        free(entry);
+        return -1;
+    }
+    entry->next = static_only_hosts;
+    static_only_hosts = entry;
+    return 0;
+}
+
+static int httpd_static_only_host(const httpd_conn* hc)
+{
+    const struct static_only_host* it;
+    if (!hc->hs->vhost || !hc->hostname)
+        return 0;
+    for (it = static_only_hosts; it; it = it->next)
+        if (strcasecmp(it->hostname, hc->hostname) == 0)
+            return 1;
+    return 0;
+}
+
 static int safe_vhost_directory(const char* dir)
 {
     const unsigned char* p = (const unsigned char*)dir;
-    size_t len = strlen(dir);
+    size_t len;
+    if (!dir) return 0;
+    len = strlen(dir);
     if (len == 0 || len > 255 || dir[0] == '.' || dir[0] == '/' ||
         dir[len - 1] == '/' || dir[len - 1] == '.')
         return 0;
@@ -1522,6 +1602,29 @@ static int safe_vhost_directory(const char* dir)
         if (!(isalnum(*p) || *p == '-' || *p == '_'))
             return 0;
     return 1;
+}
+
+/* Verify explicit vhost roots after chdir(document-root), before chroot,
+ * privilege drop or worker fork. Reject symlinked roots that could cross
+ * site boundaries even when their configured names are lexically safe. */
+int httpd_validate_named_vhost_roots(void)
+{
+    struct named_vhost* entry;
+    struct stat st;
+    for (entry = named_vhosts; entry; entry = entry->next) {
+        if (lstat(entry->directory, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            syslog(LOG_ERR, "unsafe or missing vhost root for %.80s: %.200s",
+                   entry->name, entry->directory);
+            return -1;
+        }
+    }
+    if (named_vhost_default &&
+        (lstat(named_vhost_default, &st) != 0 || !S_ISDIR(st.st_mode))) {
+        syslog(LOG_ERR, "unsafe or missing default virtual-host root: %.200s",
+               named_vhost_default);
+        return -1;
+    }
+    return 0;
 }
 
 int httpd_add_named_vhost(const char* host, const char* directory)
@@ -1674,6 +1777,9 @@ expand_symlinks(char* path, char** restP, int no_symlink_check, int tildemapped)
     char* r;
     char* cp1;
     char* cp2;
+
+    if (!path || !*path || !restP)
+        return (char*)0;
 
     if (no_symlink_check) {
         /* If we are chrooted, we can actually skip the symlink-expansion,
@@ -3750,6 +3856,13 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
 
     expnlen = strlen(hc->expnfilename);
 
+    if (hc->method == METHOD_POST && httpd_static_only_host(hc)) {
+        httpd_send_err(hc, 403, err403title, "",
+                ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
+                hc->encodedurl);
+        return -1;
+    }
+
     if (hc->method != METHOD_GET && hc->method != METHOD_HEAD
             && hc->method != METHOD_POST) {
         httpd_send_err(hc, 501, err501title, "", err501form,
@@ -3918,6 +4031,12 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
      * Until a vetted FastCGI dispatcher is integrated, deny access rather
      * than risk exposing application source code. */
     if (php_is_script_path(hc->expnfilename)) {
+        if (httpd_static_only_host(hc)) {
+            httpd_send_err(hc, 403, err403title, "",
+                ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
+                hc->encodedurl);
+            return -1;
+        }
 #if PHP_ENABLED
         /* Only .php is executable; deny other PHP-like extensions. */
         {
@@ -3938,8 +4057,15 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
 
     /* Is it world-executable and in the CGI area? */
     if (hc->hs->cgi_pattern != (char*) 0 && (hc->sb.st_mode & S_IXOTH)
-            && match(hc->hs->cgi_pattern, hc->expnfilename))
+            && match(hc->hs->cgi_pattern, hc->expnfilename)) {
+        if (httpd_static_only_host(hc)) {
+            httpd_send_err(hc, 403, err403title, "",
+                ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
+                hc->encodedurl);
+            return -1;
+        }
         return cgi(hc);
+    }
 
     /* It's not CGI.  If it's executable or there's pathinfo, someone's
      ** trying to either serve or run a non-CGI file as CGI.   Either case
@@ -4012,6 +4138,42 @@ int httpd_start_request(httpd_conn* hc, struct timeval* nowP) {
     return r;
 }
 
+/* Emit a valid ASCII JSON string without permitting user-controlled log lines.
+ * High bytes are escaped so arbitrary HTTP header octets remain valid JSON. */
+static void
+json_log_escape(const char* source, char* dest, size_t capacity)
+{
+    static const char digits[] = "0123456789abcdef";
+    size_t used = 0;
+    const unsigned char* p = (const unsigned char*)(source ? source : "");
+    if (capacity == 0) return;
+    while (*p) {
+        unsigned char c = *p++;
+        size_t needed = (c == '"' || c == '\\') ? 2 : ((c < 0x20 || c >= 0x7f) ? 6 : 1);
+        if (needed >= capacity - used) break;
+        if (needed == 2) {
+            dest[used++] = '\\';
+            dest[used++] = (char)c;
+        } else if (needed == 6) {
+            dest[used++] = '\\';
+            dest[used++] = 'u';
+            dest[used++] = '0';
+            dest[used++] = '0';
+            dest[used++] = digits[c >> 4];
+            dest[used++] = digits[c & 15];
+        } else
+            dest[used++] = (char)c;
+    }
+    dest[used] = '\0';
+}
+
+static int structured_access_logs = 0;
+
+void httpd_set_structured_logs(int enabled)
+{
+    structured_access_logs = enabled != 0;
+}
+
 static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
     char* ru;
     char url[305];
@@ -4019,6 +4181,36 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
 
     if (hc->hs->no_log)
         return;
+
+    if (structured_access_logs) {
+        char ip[400], host[500], method[80], path[1300], proto[100];
+        char referer[1300], agent[1300], remote_user[400];
+        char record[6000];
+        const char* client = hc->forwarded_ip_valid ? hc->forwarded_ip
+                                                        : httpd_ntoa(&hc->client_addr);
+        long long sent = hc->bytes_sent < 0 ? 0 : (long long)hc->bytes_sent;
+        json_log_escape(client, ip, sizeof(ip));
+        json_log_escape(hc->hostname, host, sizeof(host));
+        json_log_escape(httpd_method_str(hc->method), method, sizeof(method));
+        json_log_escape(hc->encodedurl, path, sizeof(path));
+        json_log_escape(hc->protocol, proto, sizeof(proto));
+        json_log_escape(hc->remoteuser, remote_user, sizeof(remote_user));
+        json_log_escape(hc->referrer, referer, sizeof(referer));
+        json_log_escape(hc->useragent, agent, sizeof(agent));
+        (void)snprintf(record, sizeof(record),
+                "{\"time_unix\":%lld,\"client_ip\":\"%s\",\"host\":\"%s\","
+                "\"method\":\"%s\",\"path\":\"%s\",\"protocol\":\"%s\","
+                "\"status\":%d,\"bytes_sent\":%lld,\"remote_user\":\"%s\","
+                "\"referrer\":\"%s\",\"user_agent\":\"%s\"}",
+                (long long)(nowP ? nowP->tv_sec : time(NULL)), ip, host,
+                method, path, proto, hc->status, sent, remote_user, referer, agent);
+        if (hc->hs->logfp) {
+            (void)fprintf(hc->hs->logfp, "%s\n", record);
+            (void)fflush(hc->hs->logfp);
+        } else
+            syslog(LOG_INFO, "%s", record);
+        return;
+    }
 
     /* This is straight CERN Combined Log Format - the only tweak
      ** being that if we're using syslog() we leave out the date, because

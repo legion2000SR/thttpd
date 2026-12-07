@@ -199,7 +199,16 @@ httpd_server* httpd_initialize(
 /* Named virtual hosts use directories relative to the document root.
  * A configured map rejects unknown hosts unless a default is provided. */
 int httpd_add_named_vhost(const char* host, const char* directory);
+/* Call after chdir(document-root) to reject symlinked vhost roots. */
+int httpd_validate_named_vhost_roots(void);
+/* Disable CGI/PHP and POST for an individual virtual host. */
+int httpd_add_static_only_vhost(const char* hostname);
 int httpd_set_vhost_default(const char* directory);
+
+/* Optional newline-delimited JSON access records (default: combined). */
+void httpd_set_structured_logs(int enabled);
+/* Enable kernel-controlled same-UID rolling listener handoff. */
+void httpd_set_reuse_port(int enabled);
 
 /* Change the log file. */
 void httpd_set_logfp( httpd_server* hs, FILE* logfp );
