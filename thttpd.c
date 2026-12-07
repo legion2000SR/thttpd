@@ -375,6 +375,7 @@ int stats_simultaneous;
 
 static volatile sig_atomic_t got_usr2, supervisor_stats;
 static int structured_stats = 0;
+static int reuse_port_enabled = 0;
 static char* metrics_socket;
 static int metrics_fd = -1;
 static int static_only_vhost_count = 0;
@@ -1075,6 +1076,7 @@ int main(int argc, char** argv) {
     tmr_init();
 
     httpd_set_structured_logs(structured_access_logs);
+    httpd_set_reuse_port(reuse_port_enabled);
 
     /* Initialize the HTTP layer.  Got to do this before giving up root,
      ** so that we can bind to a privileged port.
@@ -1819,6 +1821,15 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "host") == 0) {
                 value_required(name, value);
                 hostname = e_strdup(value);
+            } else if (strcasecmp(name, "reuse_port") == 0) {
+                value_required(name, value);
+                if (strcmp(value, "0") == 0) reuse_port_enabled = 0;
+                else if (strcmp(value, "1") == 0) reuse_port_enabled = 1;
+                else {
+                    fprintf(stderr, "%s:%lu: reuse_port must be 0 or 1\n",
+                            filename, config_line);
+                    exit(1);
+                }
             } else if (strcasecmp(name, "metrics_socket") == 0) {
                 value_required(name, value);
                 if (value[0] != '/' || strlen(value) >= 108) {
