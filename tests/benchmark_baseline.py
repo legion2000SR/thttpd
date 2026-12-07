@@ -2,7 +2,7 @@
 """Paired baseline versus candidate localhost static HTTP benchmark.
 
 Requires built candidate ./thttpd and baseline binary via --baseline.
-Results are indicative, not a production capacity guarantee.
+Access logging is disabled on both sides to isolate request processing.\nResults are indicative, not a production capacity guarantee.
 """
 import argparse
 import concurrent.futures
@@ -111,7 +111,7 @@ def main():
               config.write_text(
                   f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
                   "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
-                  "ddos_enabled=0\nvhost=0\n"
+                  "ddos_enabled=0\nvhost=0\nlogfile=/dev/null\n"
               )
               binary = SERVER if name == "candidate" else args.baseline.resolve()
               command = [str(binary), "-C", str(config), "-D"]
