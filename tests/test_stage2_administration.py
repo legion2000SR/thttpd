@@ -248,6 +248,54 @@ class Stage2Administration(unittest.TestCase):
             self.assertGreater(record["bytes_sent_total"], 0)
             self.assertGreaterEqual(record["peak_active"], 1)
 
+    def test_verified_rolling_reload(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-reload-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o755)
+            (root / "index.html").write_text("OLD_VERSION")
+            (root / "index.html").chmod(0o644)
+            newroot = root / "newroot"
+            newroot.mkdir(mode=0o755)
+            (newroot / "index.html").write_text("NEW_VERSION")
+            (newroot / "index.html").chmod(0o644)
+            admin = root / "admin"
+            admin.mkdir(mode=0o700)
+            if os.geteuid() == 0:
+                user = pwd.getpwnam("nobody")
+                os.chown(admin, user.pw_uid, user.pw_gid)
+            old_socket, new_socket = admin / "old.sock", admin / "new.sock"
+            port = self.start_server(root, extra=(
+                "workers=2\nreuse_port=1\n"
+                f"metrics_socket={old_socket}\n"
+            ))
+            old_proc = self.last_proc
+            new_config = root / "candidate.conf"
+            new_config.write_text(
+                f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\n"
+                f"dir={newroot}\nuser=nobody\nchroot=0\n"
+                "workers=2\nphp_enabled=0\nddos_enabled=0\n"
+                "reuse_port=1\n"
+                f"metrics_socket={new_socket}\n"
+            )
+            new_config.chmod(0o644)
+            script = SERVER.parent / "tools" / "rolling_reload.py"
+            result = subprocess.run(
+                [sys.executable, str(script), "--old-config", str(root / "thttpd.conf"),
+                 "--new-config", str(new_config), "--old-pid", str(old_proc.pid),
+                 "--binary", str(SERVER), "--startup-timeout", "12",
+                 "--drain-timeout", "8"],
+                capture_output=True, text=True, timeout=25,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertIn("Active new supervisor PID:", result.stdout)
+            successor_pid = int(result.stdout.strip().split("Active new supervisor PID:")[-1])
+            self.addCleanup(lambda: os.kill(successor_pid, signal.SIGTERM)
+                            if os.path.exists(f"/proc/{successor_pid}") else None)
+            old_proc.wait(timeout=8)
+            page = self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            self.assertIn(b"NEW_VERSION", page)
+            self.assertNotIn(b"OLD_VERSION", page)
+
     def test_static_only_requires_vhosting(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-policy-") as temp:
             conf = pathlib.Path(temp) / "thttpd.conf"
