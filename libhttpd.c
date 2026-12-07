@@ -348,6 +348,17 @@ httpd_initialize(char* hostname, httpd_sockaddr* sa4P, httpd_sockaddr* sa6P,
         hs->listen4_fd = -1;
     else
         hs->listen4_fd = initialize_listen_socket(sa4P);
+    /* A replacement generation must bind *every* requested address family
+     * before the old generation can be drained.  Ordinary startup retains
+     * the legacy tolerance for partially available address families. */
+    if (reuse_port_enabled &&
+        ((sa4P && hs->listen4_fd < 0) || (sa6P && hs->listen6_fd < 0))) {
+        syslog(LOG_ERR, "reuse_port handoff requires every configured listener");
+        if (hs->listen4_fd >= 0) (void)close(hs->listen4_fd);
+        if (hs->listen6_fd >= 0) (void)close(hs->listen6_fd);
+        free_httpd_server(hs);
+        return (httpd_server*)0;
+    }
     /* Linux copies TCP_NODELAY from the listening socket at accept time.
      * One successful setsockopt per listener can replace one per response.
      * Remember failures per address family and retain the old per-client
