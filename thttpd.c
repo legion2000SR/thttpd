@@ -1525,8 +1525,8 @@ static void validate_config(void) {
     if (check_config_only) {
         if (!do_chroot)
             fprintf(stderr, "WARNING: chroot=0; use an unprivileged service account and restrict filesystem access.\n");
-        if (no_symlink_check)
-            fprintf(stderr, "WARNING: symlink checks are disabled; only use this with equivalent filesystem confinement.\n");
+        if (no_symlink_check && !do_chroot)
+            fprintf(stderr, "WARNING: symlink checks are disabled without chroot confinement.\n");
         if (user && strcmp(user, "root") == 0)
             fprintf(stderr, "WARNING: user=root is unsafe; configure a non-root account before starting.\n");
         if (log_rotate_size && (!logfile || !*logfile))
