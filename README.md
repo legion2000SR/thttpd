@@ -23,6 +23,25 @@ These defaults can be changed **at compile time**, not in `thttpd.conf`:
 
 For example, `CPPFLAGS='-DTHTTPD_HOT_HEADER_SLOTS=1 -DTHTTPD_EPOLL_MAX_EVENTS=2048' ./configure && make -j2` builds with a one-entry header cache and a larger epoll event batch. Rebuild and retest when changing these options. The `fd_capacity` runtime setting still controls the separate per-worker descriptor capacity.
 
+## Stage 1 security regression checks
+
+The shipped example configuration keeps PHP-FPM disabled unless it is explicitly
+needed and configured. Before deployment, run `./thttpd --check-config` and
+review the listening address, document-root permissions, chroot, proxy trust
+and any enabled CGI/PHP handlers.
+
+After building, run `python3 tests/test_stage1_security.py` to exercise a
+reproducible corpus of malformed HTTP versions, Host and request-framing
+headers, and forbidden control bytes. The test checks that malformed requests
+do not receive successful responses or crash the server, and that ordinary
+requests still work. GitHub Actions runs this alongside normal HTTP regression
+coverage, including in the AddressSanitizer/UndefinedBehaviorSanitizer build.
+
+This is **black-box mutation regression testing**, not coverage-guided
+libFuzzer integration. It does not prove the parser safe or provide full
+request-body/pipelining coverage; a native in-process fuzz harness is still
+planned before expanding persistent-connection support.
+
 ## Build and run
 
 ```sh
