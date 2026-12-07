@@ -156,6 +156,17 @@ class Stage2Administration(unittest.TestCase):
             os.kill(self.last_proc.pid, signal.SIGUSR1)
             self.assertEqual(self.last_proc.wait(timeout=8), 0)
 
+    def test_static_only_requires_vhosting(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-policy-") as temp:
+            conf = pathlib.Path(temp) / "thttpd.conf"
+            conf.write_text("port=8080\nprotocol=ipv4\ndir=" + temp +
+                            "\nuser=nobody\nchroot=1\n" +
+                            "vhost=0\nvhost_static_only=secure.test\n")
+            result = subprocess.run([str(SERVER), "-C", str(conf), "--check-config"],
+                                    capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"vhost_static_only requires vhost=1", result.stderr)
+
     def test_invalid_stats_format_rejected(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-stats-") as temp:
             conf = pathlib.Path(temp) / "thttpd.conf"
