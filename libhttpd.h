@@ -271,6 +271,10 @@ void httpd_write_response( httpd_conn* hc );
 ** parent process - the connection will stay open in the child.
 ** If you don't have a current timeval handy just pass in 0.
 */
+/* Complete and log one response while preserving the client socket. */
+void httpd_finish_request( httpd_conn* hc, struct timeval* nowP );
+/* Restore clean per-request parser/response state on a reused socket. */
+void httpd_reset_request( httpd_conn* hc );
 void httpd_close_conn( httpd_conn* hc, struct timeval* nowP );
 
 /* Call this to de-initialize a connection struct and *really* free the
