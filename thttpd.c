@@ -2690,7 +2690,8 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         /* HEAD has a complete, length-delimited static response but no
          * file body. Send its headers nonblocking before reusing the fd. */
         if (hc->keep_alive && hc->keepalive_static_response &&
-            hc->method == METHOD_HEAD && hc->status == 200) {
+            hc->method == METHOD_HEAD &&
+            (hc->status == 200 || hc->status == 206)) {
             c->conn_state = CNST_SENDING;
             c->started_at = tvP->tv_sec;
             c->wouldblock_delay = 0;
