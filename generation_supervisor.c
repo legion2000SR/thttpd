@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <strings.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -96,6 +97,69 @@ static void remove_owned_pidfile(const char *name, int fd, ino_t inode)
         S_ISREG(st.st_mode) && st.st_ino == inode)
         (void)unlink(name);
     if (fd >= 0) close(fd);
+}
+
+/* Reloads can change the PID path. Read it from the new complete config
+ * only after the replacement generation has started successfully. A CLI -i
+ * override remains authoritative because the same command line is reused.
+ */
+static int candidate_pidfile(const char *config, const char *current,
+                             int argc, char **argv,
+                             char *result, size_t capacity)
+{
+    int i, fd, seen = 0;
+    FILE *fp;
+    struct stat st;
+    char line[10000];
+    for (i = 0; i < argc; ++i)
+        if (strcmp(argv[i], "-i") == 0) {
+            if (strlen(current) >= capacity) return -1;
+            strcpy(result, current);
+            return 0;
+        }
+    if (!config) return -1;
+    fd = open(config, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
+        st.st_size > 1048576 || (st.st_mode & 0022)) {
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    fp = fdopen(fd, "r");
+    if (!fp) { close(fd); return -1; }
+    while (fgets(line, sizeof(line), fp)) {
+        char *name = line, *value, *eq, *comment;
+        size_t n = strlen(line);
+        if (n && line[n - 1] != '\n' && !feof(fp)) goto invalid;
+        comment = strchr(line, '#');
+        if (comment) *comment = '\0';
+        while (*name == ' ' || *name == '\t') ++name;
+        eq = strchr(name, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        value = eq + 1;
+        while (*value == ' ' || *value == '\t') ++value;
+        n = strlen(value);
+        while (n && (value[n - 1] == ' ' || value[n - 1] == '\t' ||
+                      value[n - 1] == '\r' || value[n - 1] == '\n'))
+            value[--n] = '\0';
+        n = strlen(name);
+        while (n && (name[n - 1] == ' ' || name[n - 1] == '\t'))
+            name[--n] = '\0';
+        if (strcasecmp(name, "pidfile") != 0) continue;
+        if (seen++ || value[0] != '/' || strlen(value) >= capacity)
+            goto invalid;
+        strcpy(result, value);
+    }
+    if (ferror(fp)) goto invalid;
+    fclose(fp);
+    if (!seen) { errno = EINVAL; return -1; }
+    return 0;
+invalid:
+    fclose(fp);
+    errno = EINVAL;
+    return -1;
 }
 
 static char **copy_argv(int argc, char **argv)
@@ -213,6 +277,7 @@ int generation_master_start(int argc, char **argv, const char *binary,
     pid_t active, draining[MAX_DRAINING_GENERATIONS] = { 0 };
     int i, pidfd = -1;
     ino_t pid_inode = 0;
+    char current_pidfile[PATH_MAX];
     struct timespec sleep_time = { 0, 100000000L };
     int generation_fd = generation_ready_fd();
 
@@ -221,6 +286,11 @@ int generation_master_start(int argc, char **argv, const char *binary,
     /* Without a PID file there is no discoverable 'thttpd -s reload'
      * target. Preserve old standalone startup for that configuration. */
     if (!pidfile || !*pidfile) return -1;
+    if (strlen(pidfile) >= sizeof(current_pidfile)) {
+        fprintf(stderr, "pidfile path too long\n");
+        exit(1);
+    }
+    strcpy(current_pidfile, pidfile);
     args = copy_argv(argc, argv);
     if (!args) { perror("copy daemon argv"); exit(1); }
     if (!debug) {
@@ -233,7 +303,7 @@ int generation_master_start(int argc, char **argv, const char *binary,
         if (setsid() < 0) { perror("setsid"); exit(1); }
 #endif
     }
-    if (safe_pidfile(pidfile, &pidfd, &pid_inode) < 0) {
+    if (safe_pidfile(current_pidfile, &pidfd, &pid_inode) < 0) {
         perror("thttpd supervisor pidfile");
         exit(1);
     }
@@ -247,9 +317,10 @@ int generation_master_start(int argc, char **argv, const char *binary,
     active = launch_generation(binary, args);
     if (active < 0) {
         syslog(LOG_CRIT, "initial daemon generation failed");
-        remove_owned_pidfile(pidfile, pidfd, pid_inode);
+        remove_owned_pidfile(current_pidfile, pidfd, pid_inode);
         exit(1);
     }
+    (void)kill(active, SIGWINCH); /* Publish initial metrics socket. */
     syslog(LOG_NOTICE, "configuration master %ld: worker generation %ld ready",
            (long)getpid(), (long)active);
     while (active > 0) {
@@ -266,11 +337,33 @@ int generation_master_start(int argc, char **argv, const char *binary,
             } else {
                 candidate = launch_generation(binary, args);
                 if (candidate > 0) {
-                    draining[slot] = active;
-                    active = candidate;
-                    (void)kill(draining[slot], SIGUSR1);
-                    syslog(LOG_NOTICE, "full configuration reload: generation %ld ready, old generation %ld draining",
-                           (long)active, (long)draining[slot]);
+                    char desired[PATH_MAX];
+                    int new_pidfd = -1;
+                    ino_t new_inode = 0;
+                    if (candidate_pidfile(config, current_pidfile, argc, argv,
+                                          desired, sizeof(desired)) < 0) {
+                        syslog(LOG_ERR, "reload rejected: PID file configuration unavailable");
+                        (void)kill(candidate, SIGTERM);
+                        (void)waitpid(candidate, NULL, 0);
+                    } else if (strcmp(desired, current_pidfile) != 0 &&
+                               safe_pidfile(desired, &new_pidfd, &new_inode) < 0) {
+                        syslog(LOG_ERR, "reload rejected: cannot acquire replacement PID file");
+                        (void)kill(candidate, SIGTERM);
+                        (void)waitpid(candidate, NULL, 0);
+                    } else {
+                        if (new_pidfd >= 0) {
+                            remove_owned_pidfile(current_pidfile, pidfd, pid_inode);
+                            pidfd = new_pidfd;
+                            pid_inode = new_inode;
+                            strcpy(current_pidfile, desired);
+                        }
+                        draining[slot] = active;
+                        active = candidate;
+                        (void)kill(active, SIGWINCH); /* Publish metrics name. */
+                        (void)kill(draining[slot], SIGUSR1);
+                        syslog(LOG_NOTICE, "full configuration reload: generation %ld ready, old generation %ld draining",
+                               (long)active, (long)draining[slot]);
+                    }
                 }
             }
         }
@@ -298,6 +391,6 @@ int generation_master_start(int argc, char **argv, const char *binary,
     if (active > 0) (void)waitpid(active, NULL, 0);
     for (i = 0; i < MAX_DRAINING_GENERATIONS; ++i)
         if (draining[i]) (void)waitpid(draining[i], NULL, 0);
-    remove_owned_pidfile(pidfile, pidfd, pid_inode);
+    remove_owned_pidfile(current_pidfile, pidfd, pid_inode);
     exit(exit_requested ? 0 : 1);
 }
