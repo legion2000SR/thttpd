@@ -382,6 +382,12 @@ static void supervisor_handle_hup(int sig) { (void)sig; supervisor_hup = 1; }
 static int structured_stats = 0;
 static int reuse_port_enabled = 0;
 static char* metrics_socket;
+static char* metrics_publish_path;
+static volatile sig_atomic_t metrics_publish_requested;
+static void supervisor_metrics_publish(int sig) {
+    (void)sig;
+    metrics_publish_requested = 1;
+}
 static int metrics_fd = -1;
 static int static_only_vhost_count = 0;
 static void supervisor_usr2(int sig) { (void)sig; supervisor_stats = 1; }
@@ -1203,6 +1209,18 @@ int main(int argc, char** argv) {
     /* Monitoring is off unless explicitly enabled. With one worker, an
      * opted-in metrics socket also enables a small unprivileged supervisor. */
     if (metrics_socket) {
+        if (generation_ready_fd >= 0) {
+            char alias[108];
+            int n;
+            metrics_publish_path = metrics_socket;
+            n = snprintf(alias, sizeof(alias), "%s.gen.%ld",
+                         metrics_socket, (long)getpid());
+            if (n < 0 || n >= (int)sizeof(alias)) {
+                syslog(LOG_CRIT, "metrics_socket too long for generation handoff");
+                exit(1);
+            }
+            metrics_socket = e_strdup(alias);
+        }
         if (admin_metrics_shared_init() < 0) {
             perror("metrics shared counters");
             exit(1);
@@ -1253,10 +1271,25 @@ int main(int argc, char** argv) {
             signal(SIGCHLD, SIG_DFL);
             signal(SIGALRM, SIG_IGN);
             signal(SIGUSR2, supervisor_usr2);
+            if (metrics_publish_path)
+                signal(SIGWINCH, supervisor_metrics_publish);
             /* Supervisor retains listeners for crash-restarted workers. */
             while (alive > 0) {
                 pid_t done;
                 if (supervisor_stop && !shutting_down) shutting_down = 1;
+                if (metrics_publish_requested) {
+                    metrics_publish_requested = 0;
+                    if (metrics_publish_path && metrics_fd >= 0) {
+                        if (rename(metrics_socket, metrics_publish_path) == 0) {
+                            /* Cleanup checks the original socket inode, so
+                             * old generations cannot unlink our replacement. */
+                            metrics_socket = metrics_publish_path;
+                            metrics_publish_path = (char*)0;
+                            syslog(LOG_NOTICE, "published new generation metrics socket");
+                        } else
+                            syslog(LOG_ERR, "could not publish generation metrics socket: %m");
+                    }
+                }
                 if (supervisor_hup) {
                     int new_access = structured_access_logs;
                     int new_stats = structured_stats;
