@@ -252,6 +252,8 @@ typedef struct {
     long wouldblock_delay;
     int tcp_corked; /* Linux: batch static-file headers with sendfile body. */
     off_t bytes;
+    off_t completed_bytes; /* bytes from earlier responses on this socket */
+    unsigned int requests_served;
     off_t end_byte_index;
     off_t next_byte_index;
 } connecttab;
@@ -319,6 +321,35 @@ static int ddos_entry_index(const char* ip, time_t now) {
     ddos_state->entries[free_slot].window = now;
     return free_slot;
 }
+/* Reused sockets must pay the same per-IP request-rate cost as new
+ * sockets; the existing active-connection count is intentionally unchanged. */
+static int ddos_reject_reused(httpd_conn* hc, time_t now) {
+    char ip[64];
+    int idx, reject = 0;
+    ddos_entry* e;
+    if (!cfg_ddos_enabled || !ddos_state) return 0;
+    snprintf(ip, sizeof(ip), "%s", httpd_ntoa(&hc->client_addr));
+    ddos_lock();
+    idx = ddos_entry_index(ip, now);
+    if (idx < 0) {
+        reject = 1;
+    } else {
+        e = &ddos_state->entries[idx];
+        if (now < e->window || now - e->window >= 60) {
+            e->window = now;
+            e->requests = 0;
+        }
+        if (e->blocked_until > now ||
+            e->requests >= DDOS_MAX_REQUESTS_PER_MINUTE) {
+            e->blocked_until = now + DDOS_TEMPORARY_BLOCK_SECONDS;
+            reject = 1;
+        } else {
+            ++e->requests;
+        }
+    }
+    ddos_unlock();
+    return reject;
+}
 static int ddos_reject(httpd_conn* hc, time_t now) {
     char ip[64]; int idx, j, active = 0; unsigned int total = 0;
     ddos_entry* e; int reject = 0;
@@ -368,6 +399,18 @@ static void ddos_release(httpd_conn* hc) {
 #define CNST_SENDING 2
 #define CNST_PAUSING 3
 #define CNST_LINGERING 4
+
+/* Bounded HTTP/1.1 persistent connections. The normal close-only benchmark
+ * path incurs no additional event-loop passes or header-cache misses. */
+#ifndef THTTPD_KEEPALIVE_MAX_REQUESTS
+#define THTTPD_KEEPALIVE_MAX_REQUESTS 100
+#endif
+#ifndef THTTPD_KEEPALIVE_IDLE_SECONDS
+#define THTTPD_KEEPALIVE_IDLE_SECONDS 5
+#endif
+#if THTTPD_KEEPALIVE_MAX_REQUESTS < 1 || THTTPD_KEEPALIVE_IDLE_SECONDS < 1
+#error "HTTP/1.1 keep-alive limits must be positive"
+#endif
 
 static httpd_server* hs = (httpd_server*) 0;
 int terminate = 0;
@@ -2452,6 +2495,9 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         c->next_byte_index = 0;
         c->numtnums = 0;
         c->tcp_corked = 0;
+        c->requests_served = 0;
+        c->completed_bytes = 0;
+        c->started_at = tvP->tv_sec;
 
         /* accept4() already set O_NONBLOCK atomically on Linux. */
         if (!c->hc->accepted_nonblocking)
@@ -2519,8 +2565,14 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     /* Read only as many bytes as the header limit permits. */
     sz = read(hc->conn_fd, &(hc->read_buf[hc->read_idx]), available);
     if (sz == 0) {
-        httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
-        finish_connection(c, tvP);
+        /* A client may half-close its write side after its last request.
+         * Do not append a spurious 400 after a completed keep-alive reply. */
+        if (c->requests_served > 0 && hc->read_idx == 0)
+            clear_connection(c, tvP);
+        else {
+            httpd_send_err(hc, 400, httpd_err400title, "", httpd_err400form, "");
+            finish_connection(c, tvP);
+        }
         return;
     }
     if (sz < 0) {
@@ -2561,6 +2613,18 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         return;
     }
 
+    /* The last permitted response must advertise Connection: close.
+     * The first request was already counted by ddos_reject() at accept. */
+    if (c->requests_served + 1 >= THTTPD_KEEPALIVE_MAX_REQUESTS)
+        hc->keep_alive = 0;
+#if DDOS_ENABLED
+    if (c->requests_served != 0 && ddos_reject_reused(hc, tvP->tv_sec)) {
+        httpd_send_err(hc, 503, httpd_err503title, "", httpd_err503form, "");
+        finish_connection(c, tvP);
+        return;
+    }
+#endif
+
     /* Check the throttle table */
     if (!check_throttles(c)) {
         httpd_send_err(hc, 503, httpd_err503title, "", httpd_err503form,
@@ -2596,6 +2660,18 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
 
     /* Check if it's already handled. */
     if (hc->file_address == (char*) 0) {
+        /* HEAD has a complete, length-delimited static response but no
+         * file body. Send its headers nonblocking before reusing the fd. */
+        if (hc->keep_alive && hc->keepalive_static_response &&
+            hc->method == METHOD_HEAD && hc->status == 200) {
+            c->conn_state = CNST_SENDING;
+            c->started_at = tvP->tv_sec;
+            c->wouldblock_delay = 0;
+            c->next_byte_index = c->end_byte_index = 0;
+            if (fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE) < 0)
+                clear_connection(c, tvP);
+            return;
+        }
         /* No file address means someone else is handling it. */
         int tind;
         for (tind = 0; tind < c->numtnums; ++tind)
@@ -2757,6 +2833,11 @@ send_more:
         sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
                    MIN(c->end_byte_index - c->next_byte_index, max_bytes));
     } else {
+        if (hc->file_address == (char*) 0) {
+            /* Static HEAD: response headers only, no pointer arithmetic
+             * against a null mapped file and no response body. */
+            sz = write(hc->conn_fd, hc->response, hc->responselen);
+        } else {
 #ifdef __linux__
         /* Keep the body untouched so the next writable event can sendfile it. */
         if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD && c->end_byte_index > c->next_byte_index) {
@@ -2770,6 +2851,7 @@ send_more:
         iv[1].iov_base = &(hc->file_address[c->next_byte_index]);
         iv[1].iov_len = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
         sz = writev(hc->conn_fd, iv, 2);
+        }
         }
     }
 
@@ -2856,8 +2938,8 @@ send_more:
         throttles[c->tnums[tind]].bytes_since_avg += sz;
 
     /* Are we done? */
-    if (c->next_byte_index >= c->end_byte_index) {
-        /* This connection is finished! */
+    if (c->next_byte_index >= c->end_byte_index && hc->responselen == 0) {
+        /* Both the entity and its response headers have been sent. */
         finish_connection(c, tvP);
         return;
     }
@@ -3021,10 +3103,39 @@ static void update_throttles(ClientData client_data, struct timeval* nowP) {
 }
 
 static void finish_connection(connecttab* c, struct timeval* tvP) {
-    /* If we haven't actually sent the buffered response yet, do so now. */
-    httpd_write_response(c->hc);
+    httpd_conn* hc = c->hc;
+    /* Reuse only a fully delivered, length-delimited static response.
+     * No CGI, POST, generated errors, or response with pending bytes. */
+    if (!terminate && hc->keep_alive && hc->keepalive_static_response &&
+        hc->responselen == 0 && c->conn_state == CNST_SENDING &&
+        c->next_byte_index >= c->end_byte_index) {
+#if defined(__linux__) && defined(TCP_CORK)
+        if (c->tcp_corked) {
+            int off = 0;
+            (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_CORK,
+                              (char*) &off, sizeof(off));
+            c->tcp_corked = 0;
+        }
+#endif
+        c->completed_bytes += hc->bytes_sent;
+        clear_throttles(c, tvP);
+        httpd_finish_request(hc, tvP);
+        httpd_reset_request(hc);
+        c->requests_served++;
+        c->numtnums = 0;
+        c->next_byte_index = 0;
+        c->end_byte_index = 0;
+        c->started_at = tvP->tv_sec;
+        c->active_at = tvP->tv_sec;
+        c->conn_state = CNST_READING;
+        /* Keep the socket in the same epoll table: no accept/reconnect. */
+        if (fdwatch_change_fd(hc->conn_fd, c, FDW_READ) < 0)
+            clear_connection(c, tvP);
+        return;
+    }
 
-    /* And clear. */
+    /* Existing close and error paths must still flush any buffered reply. */
+    httpd_write_response(hc);
     clear_connection(c, tvP);
 }
 
@@ -3082,8 +3193,8 @@ static void clear_connection(connecttab* c, struct timeval* tvP) {
 }
 
 static void really_clear_connection(connecttab* c, struct timeval* tvP) {
-    stats_bytes += c->hc->bytes_sent;
-    admin_metrics_completed((long long)c->hc->bytes_sent, worker_slot);
+    stats_bytes += c->completed_bytes + c->hc->bytes_sent;
+    admin_metrics_completed((long long)(c->completed_bytes + c->hc->bytes_sent), worker_slot);
     if (c->conn_state != CNST_PAUSING) {
         /* Forked CGI children may hold another reference to a client fd.
          * Retain explicit removal if there are active CGI children. */
@@ -3115,7 +3226,11 @@ static void idle(ClientData client_data, struct timeval* nowP) {
         c = &connects[cnum];
         switch (c->conn_state) {
         case CNST_READING:
-            if (nowP->tv_sec - c->active_at >=
+            if (c->requests_served > 0 && c->hc->read_idx == 0 &&
+                nowP->tv_sec - c->active_at >= THTTPD_KEEPALIVE_IDLE_SECONDS) {
+                /* Idle persistent socket: silently close, no 408 entity. */
+                clear_connection(c, nowP);
+            } else if (nowP->tv_sec - c->started_at >=
 #if DDOS_ENABLED
                 DDOS_HEADER_TIMEOUT_SECONDS
 #else
