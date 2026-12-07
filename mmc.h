@@ -28,6 +28,13 @@
 #ifndef _MMC_H_
 #define _MMC_H_
 
+/* Shared policy for Linux static-file sendfile() and backing-FD retention.
+ * Override at build time for throughput experiments, e.g. -D...=65536.
+ * The default retains the original medium-file writev() behaviour. */
+#ifndef THTTPD_SENDFILE_THRESHOLD
+#define THTTPD_SENDFILE_THRESHOLD (256 * 1024)
+#endif
+
 /* Returns an mmap()ed area for the given file, or (void*) 0 on errors.
 ** If you have a stat buffer on the file, pass it in, otherwise pass 0.
 ** Same for the current time.
