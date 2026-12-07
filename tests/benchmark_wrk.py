@@ -17,12 +17,14 @@ from benchmark_nginx import free_port, get, run_process
 SERVER = pathlib.Path(__file__).resolve().parents[1] / "thttpd"
 
 
-def wrk(port, concurrency, duration):
+def wrk(port, concurrency, duration, script=None):
     command = [
         "wrk", "-t4", f"-c{concurrency}", f"-d{duration}s",
         "-H", "Connection: close",
         f"http://127.0.0.1:{port}/payload.bin",
     ]
+    if script is not None:
+        command += ["-s", str(script)]
     run = subprocess.run(command, capture_output=True, text=True,
                          timeout=duration + 25, check=True)
     output = run.stdout
@@ -48,8 +50,10 @@ def main():
     p.add_argument("--duration", type=int, default=6)
     p.add_argument("--concurrency", type=int, nargs="+", default=[30, 100, 500])
     p.add_argument("--payload-size", type=int, nargs="+", default=[4096, 65536, 1048576])
+    p.add_argument("--assets", type=int, default=1,
+                   help="Rotate through this many static assets (1: original payload.bin)")
     a = p.parse_args()
-    if a.rounds < 1 or a.duration < 2 or any(c < 1 for c in a.concurrency):
+    if a.rounds < 1 or a.duration < 2 or any(c < 1 for c in a.concurrency) or a.assets < 1 or a.assets > 128:
         p.error("Invalid benchmark duration, rounds or concurrency")
     if not SERVER.exists() or not shutil.which("nginx") or not shutil.which("wrk"):
         p.error("Build ./thttpd and install nginx and wrk")
@@ -63,6 +67,28 @@ def main():
         www.mkdir(mode=0o755)
         for size in a.payload_size:
             (www / "payload.bin").write_bytes(b"x" * size)
+            asset_script = None
+            if a.assets > 1:
+                extensions = (".html", ".css", ".js", ".txt")
+                for index in range(a.assets):
+                    target = www / f"asset-{index:02d}{extensions[index % 4]}"
+                    target.write_bytes(bytes([65 + index % 26]) * size)
+                    target.chmod(0o644)
+                asset_script = root / "mixed-assets.lua"
+                # Each wrk worker has its own counter. The mix includes four
+                # MIME types and is identical for every benchmarked server.
+                asset_script.write_text(
+                    'local index = 0\n'
+                    f'local count = {a.assets}\n'
+                    'local extensions = {".html", ".css", ".js", ".txt"}\n'
+                    'request = function()\n'
+                    '  local n = index % count\n'
+                    '  index = index + 1\n'
+                    '  local uri = string.format("/asset-%02d%s", n, '
+                    'extensions[n % 4 + 1])\n'
+                    '  return wrk.format("GET", uri)\n'
+                    'end\n'
+                )
             for run_index in range(a.rounds):
                 names = ("thttpd", "baseline", "nginx") if a.baseline else ("thttpd", "nginx")
                 order = names if run_index % 2 == 0 else tuple(reversed(names))
@@ -96,7 +122,7 @@ def main():
                         for concurrent in a.concurrency:
                             print(f"Benchmark {name}: size={size}, c={concurrent}, "
                                   f"round={run_index + 1}", flush=True)
-                            result = wrk(port, concurrent, a.duration)
+                            result = wrk(port, concurrent, a.duration, asset_script)
                             row = {"name": name, "size": size, "concurrency": concurrent,
                                    "round": run_index + 1, **result}
                             data["samples"].append(row)

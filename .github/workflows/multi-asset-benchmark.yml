@@ -1,0 +1,44 @@
+name: Benchmark multi-asset static header cache
+
+on:
+  push:
+    paths:
+      - 'libhttpd.c'
+      - 'tests/test_http_regression.py'
+      - 'tests/benchmark_wrk.py'
+      - '.github/workflows/multi-asset-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install benchmark dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Build candidate and exact PR42 baseline
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          bash ./configure
+          make -j2
+          git worktree add /tmp/thttpd-pr42-header-baseline 3b3f17b2846cf3d16ddbcfc19cde8bdfb8ed560c
+          (cd /tmp/thttpd-pr42-header-baseline && autoreconf -fiv && bash ./configure && make -j2)
+      - name: Verify mixed-asset benchmark syntax
+        run: python3 -m py_compile tests/benchmark_wrk.py
+      - name: Benchmark 16 interleaved files vs PR42 and nginx
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-pr42-header-baseline/thttpd --assets 16 --duration 3 --rounds 2 --concurrency 30 100 500 --payload-size 4096 65536 | tee multi-asset-benchmark.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: header-cache-multi-asset
+          path: multi-asset-benchmark.txt
+          if-no-files-found: warn
