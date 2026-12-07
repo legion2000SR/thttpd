@@ -47,4 +47,4 @@ sbin_PROGRAMS += thttpd-tls
 thttpd_tls_SOURCES = tls_frontend.c
 thttpd_tls_LDADD = -lssl -lcrypto
 endif
-EXTRA_DIST = admin_metrics.h native_reload.h server_control.h generation_supervisor.h tests/test_stage2_administration.py tests/test_keepalive.py thttpd.8 TLS_README.md config.h match.h libhttpd.h fdwatch.h mmc.h timers.h tdate_parse.h runtime_settings.h php_config.h php_fastcgi.h proxy_xff.h ddos_config.h local_security_config.h thttpd_settings.h version.h tests/test_fdwatch_epoll.c
+EXTRA_DIST = admin_metrics.h native_reload.h server_control.h generation_supervisor.h tests/test_stage2_administration.py tests/test_keepalive.py tests/test_wordpress_fastcgi.py thttpd.8 TLS_README.md config.h match.h libhttpd.h fdwatch.h mmc.h timers.h tdate_parse.h runtime_settings.h php_config.h php_fastcgi.h proxy_xff.h ddos_config.h local_security_config.h thttpd_settings.h version.h tests/test_fdwatch_epoll.c
