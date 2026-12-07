@@ -142,7 +142,7 @@ class KeepAliveRegression(unittest.TestCase):
                 self.assertEqual(heads[b"connection"], b"keep-alive")
                 sock.sendall(self.request_bytes("/b.txt", "close"))
                 _, heads, body = self.receive(read)
-                self.assertEqual(body, b"SECOND_RESPONSE\\n")
+                self.assertEqual(body, b"SECOND_RESPONSE\n")
                 self.assertEqual(heads[b"connection"], b"close")
 
     def test_connection_close_token_priority(self):
