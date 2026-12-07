@@ -145,8 +145,8 @@ class Stage2Administration(unittest.TestCase):
     def test_invalid_stats_format_rejected(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-stats-") as temp:
             conf = pathlib.Path(temp) / "thttpd.conf"
-            conf.write_text("port=8080\\nprotocol=ipv4\\ndir=" + temp +
-                            "\\nuser=nobody\\nchroot=1\\nstats_format=xml\\n")
+            conf.write_text("port=8080\nprotocol=ipv4\ndir=" + temp +
+                            "\nuser=nobody\nchroot=1\nstats_format=xml\n")
             proc = subprocess.run([str(SERVER), "-C", str(conf), "--check-config"],
                                   capture_output=True, timeout=10)
             self.assertNotEqual(proc.returncode, 0)
