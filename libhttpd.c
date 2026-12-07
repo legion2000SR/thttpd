@@ -2019,6 +2019,7 @@ void httpd_reset_request(httpd_conn* hc) {
     hc->last_byte_index = -1;
     hc->keep_alive = 0;
     hc->keepalive_static_response = 0;
+    hc->php_front_controller = 0;
     hc->should_linger = 0;
     hc->file_address = (char*) 0;
     hc->sendfile_fd = -1;
@@ -3272,6 +3273,11 @@ make_envp(httpd_conn* hc) {
     int envn;
     char* cp;
     char buf[256];
+#if PHP_ENABLED
+    char php_docroot[PATH_MAX];
+    const char *script_name;
+    const char *document_root;
+#endif
 
     envn = 0;
     envp[envn++] = build_env("PATH=%s", CGI_PATH);
@@ -3294,6 +3300,9 @@ make_envp(httpd_conn* hc) {
     (void) my_snprintf(buf, sizeof(buf), "%d", (int) hc->hs->port);
     envp[envn++] = build_env("SERVER_PORT=%s", buf);
     envp[envn++] = build_env("REQUEST_METHOD=%s", httpd_method_str(hc->method));
+    /* WordPress and other front-controller applications need the original
+     * request target even if the server later dispatched to index.php. */
+    envp[envn++] = build_env("REQUEST_URI=%s", hc->encodedurl);
     if (hc->pathinfo[0] != '\0') {
         char* cp2;
         size_t l;
@@ -3305,8 +3314,33 @@ make_envp(httpd_conn* hc) {
             envp[envn++] = build_env("PATH_TRANSLATED=%s", cp2);
         }
     }
-    envp[envn++] = build_env("SCRIPT_NAME=/%s",
-            strcmp(hc->origfilename, ".") == 0 ? "" : hc->origfilename);
+    /* CGI remains compatible with the upstream SCRIPT_NAME convention.
+     * PHP-FPM needs the actual executed script, not a pretty permalink or
+     * the directory URL that caused index.php to be selected. */
+#if PHP_ENABLED
+    if (cfg_php_enabled && php_is_script_path(hc->expnfilename)) {
+        script_name = hc->expnfilename;
+        if (hc->hs->vhost && hc->hostdir[0] != '\0') {
+            size_t prefix = strlen(hc->hostdir);
+            if (strncmp(script_name, hc->hostdir, prefix) == 0 &&
+                script_name[prefix] == '/')
+                script_name += prefix + 1;
+        }
+        while (*script_name == '/') ++script_name;
+        envp[envn++] = build_env("SCRIPT_NAME=/%s", script_name);
+        document_root = PHP_FPM_DOCUMENT_ROOT[0] ?
+            PHP_FPM_DOCUMENT_ROOT : hc->hs->cwd;
+        if (hc->hs->vhost && hc->hostdir[0] != '\0') {
+            if (snprintf(php_docroot, sizeof(php_docroot), "%s/%s",
+                         document_root, hc->hostdir) >= (int)sizeof(php_docroot))
+                _exit(126);
+            document_root = php_docroot;
+        }
+        envp[envn++] = build_env("DOCUMENT_ROOT=%s", (char*)document_root);
+    } else
+#endif
+        envp[envn++] = build_env("SCRIPT_NAME=/%s",
+                strcmp(hc->origfilename, ".") == 0 ? "" : hc->origfilename);
     if (hc->query[0] != '\0')
         envp[envn++] = build_env("QUERY_STRING=%s", hc->query);
     envp[envn++] = build_env("REMOTE_ADDR=%s", httpd_ntoa(&hc->client_addr));
@@ -3335,8 +3369,14 @@ make_envp(httpd_conn* hc) {
     }
     if (hc->remoteuser[0] != '\0')
         envp[envn++] = build_env("REMOTE_USER=%s", hc->remoteuser);
-    if (hc->authorization[0] != '\0')
+    if (hc->authorization[0] != '\0') {
         envp[envn++] = build_env("AUTH_TYPE=%s", "Basic");
+#if PHP_ENABLED
+        /* Used by WordPress Application Password authentication and APIs. */
+        if (cfg_php_enabled && php_is_script_path(hc->expnfilename))
+            envp[envn++] = build_env("HTTP_AUTHORIZATION=%s", hc->authorization);
+#endif
+    }
     /* We only support Basic auth at the moment. */
     if (getenv("TZ") != (char*) 0)
         envp[envn++] = build_env("TZ=%s", getenv("TZ"));
@@ -3562,7 +3602,9 @@ static void cgi_interpose_output(httpd_conn* hc, int rfd) {
         }
         if (r <= 0)
             break;
-        if (httpd_write_fully(hc->conn_fd, buf, r) != r)
+        /* HEAD runs the same PHP route but must never transmit a body. */
+        if (hc->method != METHOD_HEAD &&
+            httpd_write_fully(hc->conn_fd, buf, r) != r)
             break;
     }
     shutdown(hc->conn_fd, SHUT_WR);
@@ -3830,7 +3872,8 @@ static int cgi(httpd_conn* hc) {
     int r;
     ClientData client_data;
 
-    if (hc->method == METHOD_GET || hc->method == METHOD_POST) {
+    if (hc->method == METHOD_GET || hc->method == METHOD_POST ||
+        hc->method == METHOD_HEAD) {
         /* Refuse unbounded uploads before forking a CGI/PHP worker.
          * Keep the limit independent of client-supplied Content-Length. */
         if (hc->method == METHOD_POST &&
@@ -3885,6 +3928,57 @@ static int cgi(httpd_conn* hc) {
     return 0;
 }
 
+/* Opt-in WordPress-style front controller: only missing public paths are
+ * rewritten. Existing assets and scripts retain their normal routing.
+ * The virtual-host mapping and symlink checks have already happened; use
+ * that host's own root, never a different site's index.php. */
+static int wordpress_safe_target(const char *uri)
+{
+    const char *p = uri;
+    if (!p || *p++ != '/') return 0;
+    while (*p && *p != '?') {
+        const char *segment = p;
+        size_t n;
+        while (*p && *p != '/' && *p != '?') ++p;
+        n = (size_t)(p - segment);
+        if (n && segment[0] == '.') return 0;
+        if (*p == '/') ++p;
+    }
+    /* Do not rewrite explicit PHP-like script names, including
+     * .php, .phtml, .phar and versioned extensions. */
+    return !php_is_script_path(uri);
+}
+
+static int wordpress_front_controller(httpd_conn *hc)
+{
+#if PHP_ENABLED
+    char index[PATH_MAX];
+    struct stat st;
+    int length;
+    if (!cfg_php_enabled || !cfg_wordpress_rewrite ||
+        !hc->pathinfo[0] || hc->tildemapped ||
+        httpd_static_only_host(hc) ||
+        !wordpress_safe_target(hc->decodedurl))
+        return 0;
+    length = hc->hs->vhost && hc->hostdir[0] ?
+        snprintf(index, sizeof(index), "%s/index.php", hc->hostdir) :
+        snprintf(index, sizeof(index), "index.php");
+    if (length < 0 || length >= (int)sizeof(index) ||
+        lstat(index, &st) != 0 || !S_ISREG(st.st_mode) ||
+        !(st.st_mode & S_IROTH))
+        return 0;
+    httpd_realloc_str(&hc->expnfilename, &hc->maxexpnfilename,
+                      strlen(index));
+    strcpy(hc->expnfilename, index);
+    hc->pathinfo[0] = '\0';
+    hc->php_front_controller = 1;
+    return 1;
+#else
+    (void)hc;
+    return 0;
+#endif
+}
+
 static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
     static char* indexname;
     static size_t maxindexname = 0;
@@ -3902,6 +3996,10 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
     char* cp;
     char* pi;
 
+    /* Missing slugs may resolve to an existing parent directory with
+     * PATH_INFO rather than a failed stat(). Apply the per-vhost fallback
+     * before deciding that such a path is a missing directory request. */
+    (void)wordpress_front_controller(hc);
     expnlen = strlen(hc->expnfilename);
 
     if (hc->method == METHOD_POST && httpd_static_only_host(hc)) {
@@ -3920,7 +4018,10 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
 
     /* Stat the file. */
     if (stat(hc->expnfilename, &hc->sb) < 0) {
-        httpd_send_err(hc, 500, err500title, "", err500form, hc->encodedurl);
+        if (errno == ENOENT || errno == ENOTDIR)
+            httpd_send_err(hc, 404, err404title, "", err404form, hc->encodedurl);
+        else
+            httpd_send_err(hc, 500, err500title, "", err500form, hc->encodedurl);
         return -1;
     }
 
