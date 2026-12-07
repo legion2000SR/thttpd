@@ -71,12 +71,6 @@
 #include "timers.h"
 #include "match.h"
 
-/* A nonblocking eager writev() can finish short static responses before
- * registering EPOLLOUT. Set to 0 when comparing the original dispatch. */
-#ifndef THTTPD_EAGER_MMAP_LIMIT
-#define THTTPD_EAGER_MMAP_LIMIT (128 * 1024)
-#endif
-
 #ifndef SHUT_WR
 #define SHUT_WR 1
 #endif
@@ -2400,21 +2394,12 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
                           (char*) &on, sizeof(on));
     }
 #ifdef __linux__
-    /* A short static file can often finish in one nonblocking writev()
-     * while we already have the request on the CPU. This avoids a needless
-     * epoll MOD + wakeup per response. Only do one eager attempt for mapped
-     * files: EAGAIN or a partial write falls through to EPOLLOUT as before,
-     * so slow clients still receive the complete response. */
-    if (c->max_limit == THROTTLE_NOLIMIT &&
-        (hc->sendfile_fd >= 0 ||
-         (THTTPD_EAGER_MMAP_LIMIT > 0 && hc->sb.st_size > 0 &&
-          hc->sb.st_size <= (off_t) THTTPD_EAGER_MMAP_LIMIT))) {
-        int using_sendfile = hc->sendfile_fd >= 0;
+    /* Try the immediate header/body writes before modifying epoll interest.
+     * Completed responses need no EPOLL_CTL_MOD; pending ones will register
+     * EPOLLOUT after the bounded attempt. The socket remains nonblocking. */
+    if (hc->sendfile_fd >= 0 && c->max_limit == THROTTLE_NOLIMIT) {
         handle_send(c, tvP);
-        /* Large files may need one more immediate call after their headers
-         * are sent. Never spin eager writev() for a mapped response. */
-        if (using_sendfile && c->conn_state == CNST_SENDING &&
-            hc->responselen == 0)
+        if (c->conn_state == CNST_SENDING && hc->responselen == 0)
             handle_send(c, tvP);
     }
 #endif
