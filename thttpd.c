@@ -2370,6 +2370,19 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     client_data.p = c;
 
 #if defined(__linux__) && defined(TCP_CORK)
+    /* Match the original socket setting for large sendfile transfers.
+     * Inherited TCP_NODELAY helps mapped files, but sendfile uses TCP_CORK
+     * to coalesce headers with the file body. Turn NODELAY back off for
+     * that path, preserving its previously proven transfer behaviour.
+     * If TCP_CORK then fails, the regular per-request fallback enables
+     * TCP_NODELAY again. */
+    if (hc->accepted_nodelay && hc->sendfile_fd >= 0 &&
+        !hc->got_range && c->max_limit == THROTTLE_NOLIMIT) {
+        int off = 0;
+        if (setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
+                       (char*) &off, sizeof(off)) == 0)
+            hc->accepted_nodelay = 0;
+    }
     /* For a full, unthrottled sendfile response, hold the short headers
      * until the first file-body packet. Release the cork on every close
      * path, including errors and lingering-close transitions. */
