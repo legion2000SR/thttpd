@@ -185,10 +185,12 @@ static int generation_ready_fd(void)
     if (!s) return -1;
     errno = 0;
     value = strtol(s, &end, 10);
-    (void)unsetenv("THTTPD_GENERATION_READY_FD");
     if (errno || !*s || *end || value < 3 || value > INT_MAX ||
-        fstat((int)value, &st) || !S_ISFIFO(st.st_mode))
+        fstat((int)value, &st) || !S_ISFIFO(st.st_mode)) {
+        (void)unsetenv("THTTPD_GENERATION_READY_FD");
         return -1;
+    }
+    (void)unsetenv("THTTPD_GENERATION_READY_FD");
     return (int)value;
 }
 
