@@ -25,6 +25,10 @@ jobs:
         run: CC=${{ matrix.compiler }} bash ./configure
       - name: Build
         run: make -j2
+      - name: Epoll batch and descriptor reuse test
+        run: |
+          ${{ matrix.compiler }} -O2 -Wall -Wextra -I. tests/test_fdwatch_epoll.c fdwatch.c -o /tmp/test_fdwatch_epoll
+          /tmp/test_fdwatch_epoll
       - name: HTTP regression
         run: python3 tests/test_http_regression.py
       - name: IPv6 loopback
@@ -58,6 +62,10 @@ jobs:
         run: bash ./configure
       - name: Build with sanitizers
         run: make -j2
+      - name: Epoll batch and fd reuse with sanitizers
+        run: |
+          gcc -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -I. tests/test_fdwatch_epoll.c fdwatch.c -o /tmp/test_fdwatch_epoll_san
+          /tmp/test_fdwatch_epoll_san
       - name: HTTP regression with sanitizers
         run: python3 tests/test_http_regression.py
       - name: IPv6 loopback with sanitizers
