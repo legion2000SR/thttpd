@@ -1,11 +1,10 @@
-/* Native SIGHUP parser.  Workers remain confined to their chroot and UID.
- * Keep a read-only handle to the original configuration DIRECTORY across the
- * chroot boundary: openat() sees atomically replaced config files, while the
- * pathname remains fixed and O_NOFOLLOW rejects substituted symlinks.
+/* Native SIGHUP parser. Workers remain confined to their chroot and UID.
+ * Retain only a read-only descriptor for the initial configuration FILE.
+ * Keeping an outside-directory descriptor here would breach chroot isolation.
+ * In-place file updates are supported; atomic file replacement is not.
  *
- * Only log_format and stats_format are mutable.  Every other directive is
- * checked against the original snapshot, and is rejected if changed.
- * Do not expand this whitelist for privileges, paths or listener settings.
+ * Only log_format and stats_format are mutable. All other directives are
+ * compared against the original snapshot and rejected if changed.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1
@@ -24,8 +23,7 @@
 #define RELOAD_MAX_BYTES (1024U * 1024U)
 #define RELOAD_LINE_BYTES 10000
 
-static int reload_dirfd = -1;
-static char *reload_basename;
+static int reload_filefd = -1;
 static char *baseline_immutable;
 static size_t baseline_length;
 
@@ -68,36 +66,51 @@ static int append_line(struct reload_snapshot *item, const char *line)
 
 static int read_snapshot(struct reload_snapshot *snapshot)
 {
-    struct stat st;
+    struct stat before, after;
     char line[RELOAD_LINE_BYTES], normalized[RELOAD_LINE_BYTES];
-    int fd;
+    char *data;
     FILE *fp;
-    size_t total = 0;
-    if (reload_dirfd < 0 || !reload_basename) return -1;
-    fd = openat(reload_dirfd, reload_basename,
-                O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0) return -1;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
-        (st.st_mode & 0022) || st.st_size > RELOAD_MAX_BYTES) {
-        close(fd);
+    size_t used = 0;
+    ssize_t count;
+    if (reload_filefd < 0) return -1;
+    if (fstat(reload_filefd, &before) || !S_ISREG(before.st_mode) ||
+        (before.st_mode & 0022) || before.st_size > RELOAD_MAX_BYTES) {
         errno = EPERM;
         return -1;
     }
-    fp = fdopen(fd, "r");
-    if (!fp) { close(fd); return -1; }
+    data = malloc(RELOAD_MAX_BYTES + 1);
+    if (!data) return -1;
+    while (used <= RELOAD_MAX_BYTES) {
+        count = pread(reload_filefd, data + used,
+                      RELOAD_MAX_BYTES + 1 - used, (off_t)used);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) { free(data); return -1; }
+        if (count == 0) break;
+        used += (size_t)count;
+    }
+    if (used > RELOAD_MAX_BYTES ||
+        fstat(reload_filefd, &after) ||
+        before.st_size != after.st_size ||
+        before.st_mtime != after.st_mtime ||
+        before.st_ctime != after.st_ctime) {
+        free(data);
+        errno = EAGAIN;
+        return -1;
+    }
+    /* fmemopen never shares the descriptor offset with another worker.
+     * Concurrent SIGHUP events cannot corrupt each other's config reads. */
+    fp = fmemopen(data, used, "r");
+    if (!fp) { free(data); return -1; }
     while (fgets(line, sizeof(line), fp)) {
         char *key, *value, *eq, *comment;
         size_t size = strlen(line);
-        total += size;
-        if (total > RELOAD_MAX_BYTES ||
-            (size && line[size-1] != '\n' && !feof(fp))) goto invalid;
+        if (size && line[size-1] != '\n' && !feof(fp)) goto invalid;
         comment = strchr(line, '#');
         if (comment) *comment = '\0';
         key = trim(line);
         if (!*key) continue;
         eq = strchr(key, '=');
         if (!eq) {
-            /* A legacy bare switch is immutable, so preserve it verbatim. */
             if (append_line(snapshot, key)) goto invalid;
             continue;
         }
@@ -125,30 +138,25 @@ static int read_snapshot(struct reload_snapshot *snapshot)
     }
     if (ferror(fp)) goto invalid;
     fclose(fp);
+    free(data);
     return 0;
 invalid:
     fclose(fp);
+    free(data);
     errno = EINVAL;
     return -1;
 }
 
 int native_reload_init(const char *config_path)
 {
-    char *absolute, *slash, *base;
+    char *absolute;
     struct reload_snapshot initial = { 0 };
     if (!config_path || !*config_path) return 0;
     absolute = realpath(config_path, NULL);
     if (!absolute) return -1;
-    slash = strrchr(absolute, '/');
-    if (!slash || !slash[1]) { free(absolute); errno = EINVAL; return -1; }
-    base = strdup(slash + 1);
-    if (!base) { free(absolute); return -1; }
-    if (slash == absolute) slash[1] = '\0';
-    else *slash = '\0';
-    reload_dirfd = open(absolute, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    reload_filefd = open(absolute, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     free(absolute);
-    if (reload_dirfd < 0) { free(base); return -1; }
-    reload_basename = base;
+    if (reload_filefd < 0) return -1;
     if (read_snapshot(&initial)) {
         free(initial.immutable);
         native_reload_close();
@@ -163,7 +171,7 @@ int native_reload_apply(int *json_access, int *json_stats)
 {
     struct reload_snapshot proposed = { 0 };
     int result;
-    if (reload_dirfd < 0 || !json_access || !json_stats)
+    if (reload_filefd < 0 || !json_access || !json_stats)
         return 0;
     result = read_snapshot(&proposed);
     if (result == 0 &&
@@ -184,10 +192,8 @@ int native_reload_apply(int *json_access, int *json_stats)
 
 void native_reload_close(void)
 {
-    if (reload_dirfd >= 0) close(reload_dirfd);
-    reload_dirfd = -1;
-    free(reload_basename);
-    reload_basename = NULL;
+    if (reload_filefd >= 0) close(reload_filefd);
+    reload_filefd = -1;
     free(baseline_immutable);
     baseline_immutable = NULL;
     baseline_length = 0;
