@@ -31,14 +31,17 @@ def trace_counts(path):
     """Parse strace -c summary without assuming an optional errors column."""
     data = {}
     pattern = re.compile(
-        r"^\s*[\d.]+\s+[\d.]+\s+\d+\s+(\d+)\s+(?:(\d+)\s+)?([a-zA-Z_]\w*)\s*$"
+        r"^\s*(?P<pct>[\d.]+)\s+(?P<seconds>[\d.]+)\s+"
+        r"(?P<usecs>[\d.]+)\s+(?P<calls>\d+)\s+"
+        r"(?:(?P<errors>\d+)\s+)?(?P<name>[a-zA-Z_]\w*)\s*$"
     )
     for line in path.read_text().splitlines():
         match = pattern.match(line)
-        if match and match.group(3) != "total":
-            data[match.group(3)] = {
-                "calls": int(match.group(1)),
-                "errors": int(match.group(2) or 0),
+        if match and match.group("name") != "total":
+            data[match.group("name")] = {
+                "calls": int(match.group("calls")),
+                "errors": int(match.group("errors") or 0),
+                "syscall_seconds": float(match.group("seconds")),
             }
     if not data:
         raise RuntimeError(f"No syscall summary found in {path}: {path.read_text()[-2000:]}")
@@ -171,6 +174,14 @@ def main():
                     "selected": selected,
                     "top": [{"syscall": k, "calls": v["calls"]}
                             for k, v in top],
+                    "top_kernel_time": [
+                        {"syscall": k, "seconds": round(v["syscall_seconds"], 6),
+                         "calls": v["calls"]}
+                        for k, v in sorted(
+                            counts.items(), key=lambda e: e[1]["syscall_seconds"],
+                            reverse=True
+                        )[:10]
+                    ],
                 }
                 print(f"PROFILE {size} {name}: " +
                       json.dumps(measurements[name], sort_keys=True), flush=True)
