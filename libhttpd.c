@@ -1509,6 +1509,46 @@ struct named_vhost {
 static struct named_vhost* named_vhosts;
 static char* named_vhost_default;
 
+/* Static-only hosts disallow CGI and PHP execution.  These policies are
+ * built at startup and inherited read-only by prefork workers. */
+struct static_only_host {
+    char* hostname;
+    struct static_only_host* next;
+};
+static struct static_only_host* static_only_hosts;
+
+int httpd_add_static_only_vhost(const char* hostname)
+{
+    struct static_only_host* entry;
+    struct static_only_host* it;
+    if (!hostname || !valid_vhost_name(hostname))
+        return -1;
+    for (it = static_only_hosts; it; it = it->next)
+        if (strcasecmp(hostname, it->hostname) == 0)
+            return -1;
+    entry = calloc(1, sizeof(*entry));
+    if (!entry) return -1;
+    entry->hostname = strdup(hostname);
+    if (!entry->hostname) {
+        free(entry);
+        return -1;
+    }
+    entry->next = static_only_hosts;
+    static_only_hosts = entry;
+    return 0;
+}
+
+static int httpd_static_only_host(const httpd_conn* hc)
+{
+    const struct static_only_host* it;
+    if (!hc->hs->vhost || !hc->hostname)
+        return 0;
+    for (it = static_only_hosts; it; it = it->next)
+        if (strcasecmp(it->hostname, hc->hostname) == 0)
+            return 1;
+    return 0;
+}
+
 static int safe_vhost_directory(const char* dir)
 {
     const unsigned char* p = (const unsigned char*)dir;
@@ -3750,6 +3790,11 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
 
     expnlen = strlen(hc->expnfilename);
 
+    if (hc->method == METHOD_POST && httpd_static_only_host(hc)) {
+        httpd_send_err(hc, 403, err403title, "", err403form, hc->encodedurl);
+        return -1;
+    }
+
     if (hc->method != METHOD_GET && hc->method != METHOD_HEAD
             && hc->method != METHOD_POST) {
         httpd_send_err(hc, 501, err501title, "", err501form,
@@ -3918,6 +3963,10 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
      * Until a vetted FastCGI dispatcher is integrated, deny access rather
      * than risk exposing application source code. */
     if (php_is_script_path(hc->expnfilename)) {
+        if (httpd_static_only_host(hc)) {
+            httpd_send_err(hc, 403, err403title, "", err403form, hc->encodedurl);
+            return -1;
+        }
 #if PHP_ENABLED
         /* Only .php is executable; deny other PHP-like extensions. */
         {
@@ -3938,8 +3987,13 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
 
     /* Is it world-executable and in the CGI area? */
     if (hc->hs->cgi_pattern != (char*) 0 && (hc->sb.st_mode & S_IXOTH)
-            && match(hc->hs->cgi_pattern, hc->expnfilename))
+            && match(hc->hs->cgi_pattern, hc->expnfilename)) {
+        if (httpd_static_only_host(hc)) {
+            httpd_send_err(hc, 403, err403title, "", err403form, hc->encodedurl);
+            return -1;
+        }
         return cgi(hc);
+    }
 
     /* It's not CGI.  If it's executable or there's pathinfo, someone's
      ** trying to either serve or run a non-CGI file as CGI.   Either case
@@ -4079,7 +4133,7 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
                 (long long)(nowP ? nowP->tv_sec : time(NULL)), ip, host,
                 method, path, proto, hc->status, sent, remote_user, referer, agent);
         if (hc->hs->logfp) {
-            (void)fprintf(hc->hs->logfp, "%s\\n", record);
+            (void)fprintf(hc->hs->logfp, "%s\n", record);
 #ifdef FLUSH_LOG_EVERY_TIME
             (void)fflush(hc->hs->logfp);
 #endif
