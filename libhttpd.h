@@ -145,6 +145,7 @@ typedef struct {
     int should_linger;
     struct stat sb;
     int conn_fd;
+    int accepted_nonblocking;  /* accept4 already set O_NONBLOCK */
     int sendfile_fd;  /* -1 unopened, -2 unavailable */
     int sendfile_fd_borrowed;  /* pinned mmap cache owns the backing fd */
     char* file_address;
