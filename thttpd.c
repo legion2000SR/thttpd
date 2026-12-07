@@ -372,6 +372,7 @@ int stats_simultaneous;
 
 static volatile sig_atomic_t got_usr2, supervisor_stats;
 static int structured_stats = 0;
+static int static_only_vhost_count = 0;
 static void supervisor_usr2(int sig) { (void)sig; supervisor_stats = 1; }
 static volatile int got_hup, got_usr1, watchdog_flag;
 
@@ -1557,6 +1558,10 @@ static void parse_args(int argc, char** argv) {
 }
 
 static void validate_config(void) {
+    if (static_only_vhost_count && !do_vhost) {
+        fprintf(stderr, "vhost_static_only requires vhost=1; refusing unenforced policy\n");
+        exit(1);
+    }
     if (check_config_only) {
         if (!do_chroot)
             fprintf(stderr, "WARNING: chroot=0; use an unprivileged service account and restrict filesystem access.\n");
@@ -1851,6 +1856,7 @@ static void read_config(char* filename) {
                             filename, config_line, value);
                     exit(1);
                 }
+                ++static_only_vhost_count;
             } else if (strcasecmp(name, "vhost_map") == 0) {
                 char* separator;
                 value_required(name, value);
