@@ -67,6 +67,7 @@
 
 #include "admin_metrics.h"
 #include "native_reload.h"
+#include "generation_supervisor.h"
 #include "server_control.h"
 #include "fdwatch.h"
 #include "libhttpd.h"
@@ -717,6 +718,7 @@ int main(int argc, char** argv) {
     httpd_sockaddr sa6;
     int gotv4, gotv6;
     struct timeval tv;
+    int generation_ready_fd = -1;
 
     /* Management mode must not parse or launch a new server instance.
      * Exactly this interface is supported: thttpd -s reload. */
@@ -771,6 +773,12 @@ int main(int argc, char** argv) {
                listen_protocol == 4 ? "ipv4" : listen_protocol == 6 ? "ipv6" : "both", worker_count, do_chroot, user);
         return 0;
     }
+
+    /* The stable reload master remains outside chroot, while each generation
+     * starts from the complete configuration and drops privileges. */
+    generation_ready_fd = generation_master_start(
+            argc, argv, process_executable, loaded_config, pidfile, debug);
+    if (generation_ready_fd >= 0) debug = 1; /* Already supervised; no daemon(). */
 
     /* Pin the configuration directory and baseline before chroot and
      * privilege drop so native reload can read atomically replaced files. */
@@ -981,8 +989,8 @@ int main(int argc, char** argv) {
 #endif /* HAVE_SETSID */
     }
 
-    if (pidfile != (char*) 0) {
-        /* Write the PID file. */
+    if (pidfile != (char*) 0 && generation_ready_fd < 0) {
+        /* Standalone mode only: generations use the stable master PID. */
         FILE* pidfp = fopen(pidfile, "w");
         if (pidfp == (FILE*) 0) {
             syslog(LOG_CRIT, "%.80s - %m", pidfile);
@@ -1097,7 +1105,7 @@ int main(int argc, char** argv) {
     tmr_init();
 
     httpd_set_structured_logs(structured_access_logs);
-    httpd_set_reuse_port(reuse_port_enabled);
+    httpd_set_reuse_port(reuse_port_enabled || generation_ready_fd >= 0);
 
     /* Initialize the HTTP layer.  Got to do this before giving up root,
      ** so that we can bind to a privileged port.
@@ -1231,6 +1239,9 @@ int main(int argc, char** argv) {
             ++alive;
         }
         if (i == worker_count || supervisor_stop) {
+            /* Only actual HTTP workers can report event-loop readiness. */
+            generation_worker_supervisor_close(generation_ready_fd);
+            generation_ready_fd = -1;
             int status, shutting_down = supervisor_stop;
             int graceful_notified = 0;
             time_t restart_window = time(NULL);
@@ -1377,6 +1388,11 @@ worker_event_loop: ;
         syslog(LOG_CRIT, "cannot create log rotation timer");
         exit(1);
     }
+
+    /* The parent may now safely replace an old generation. Do this only
+     * after listeners and the event-loop descriptor tables exist. */
+    generation_worker_ready(generation_ready_fd);
+    generation_ready_fd = -1;
 
     /* Main loop. */
     (void) gettimeofday(&tv, (struct timezone*) 0);
