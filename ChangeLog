@@ -6,6 +6,13 @@ is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
 2026-12-07  Stage 2 administration work (draft PR #47; not yet merged)
+  - Add opt-in same-UID Unix-domain aggregate monitoring with shared
+    atomic counters and worker-crash active-count reconciliation.
+  - Add opt-in Linux SO_REUSEPORT and a verified rolling replacement
+    controller: configuration preflight, candidate-specific health probe,
+    rollback before old-worker drain, and no destructive rollback afterward.
+  - Rolling reload currently supports loopback IPv4 only and is not an
+    instantaneous atomic policy switch.
   - Add opt-in escaped newline-delimited JSON access logs and structured
     per-worker syslog statistics while retaining original default formats.
   - Defer SIGUSR2 logging outside signal handlers; supervisor forwards
