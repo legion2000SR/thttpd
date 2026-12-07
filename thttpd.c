@@ -876,6 +876,11 @@ int main(int argc, char** argv) {
     }
 #endif /* USE_USER_DIR */
 
+    if (do_vhost && httpd_validate_named_vhost_roots() != 0) {
+        fprintf(stderr, "%s: ERROR: a named vhost root is missing, not a directory, or is a symlink\n", argv0);
+        return 1;
+    }
+
     /* Get current directory and retain the pre-chroot serving path for ps. */
     if (!getcwd(cwd, sizeof(cwd) - 1)) {
         perror("getcwd document root");
