@@ -4,6 +4,58 @@
 
 ## Stage 2 administration features (in development)
 
+### Private aggregate metrics
+
+Opt in with `metrics_socket=/run/thttpd/admin.sock`. The unprivileged
+supervisor binds a local Unix-domain socket, mode 0600, accepting only peers
+whose effective UID matches the worker account. Its parent directory must be
+owned by root or the worker account, and not writable by group or others.
+No HTTP endpoint or TCP listener is exposed. A client receives one JSON
+object containing `accepted_total`, `completed_total`,
+`bytes_sent_total`, `active`, `peak_active`, and worker count. Counters
+are shared atomically between workers, with leaked active counts reset after
+worker death. The feature is opt-in; its overhead is absent by default.
+
+The socket path is interpreted **inside the chroot** when chroot is enabled.
+Create its directory and grant the unprivileged worker permission to bind the
+socket. With `workers=1`, enabling metrics starts a small supervisor process.
+
+### Verified rolling configuration replacement on Linux
+
+This safely replaces the **entire configuration by starting a new daemon
+generation** rather than changing state inside a chrooted process. Enable
+`reuse_port=1` on both deployments; the Linux kernel permits simultaneous
+SO_REUSEPORT listeners only when socket creators have the same effective
+UID. Both generations must listen on the same port, protocol and loopback
+host. Assign **different** `metrics_socket` paths and PID files to the old
+and new configurations. Run the controller as root or the configured worker
+user, using a binary that both configurations can execute:
+
+```sh
+python3 tools/rolling_reload.py \\
+  --binary ./thttpd \\
+  --old-config /etc/thttpd/old.conf \\
+  --new-config /etc/thttpd/new.conf \\
+  --old-pid 12345 \\
+  --health-host localhost
+```
+
+The controller validates the new configuration, starts the replacement,
+authenticates its local metrics identity, confirms the new generation
+accepted an HTTP probe, and **only then** sends SIGUSR1 to drain the old
+supervisor. Failure before cutover terminates the replacement without
+touching the old daemon. Failure after cutover leaves the replacement
+running; it is never killed as a supposed rollback.
+
+This is a **rolling reload**, not a single atomic cutover of all concurrent
+requests. During overlap, either generation can serve traffic. Never use
+it for changes requiring an instantaneous security-policy flip. It currently
+supports explicit IPv4 loopback listeners; public and multi-address
+listeners require additional handoff validation. It requires Linux and a
+runtime environment allowing the controller to start the replacement.
+Use external orchestration for alternate topologies.
+
+
 Access logs can use newline-delimited JSON instead of combined format by setting
 `log_format=json`. This adds an epoch timestamp, client address, host, method,
 path, protocol, status, bytes sent and escaped request metadata. The default
