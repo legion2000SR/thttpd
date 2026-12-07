@@ -7,6 +7,7 @@ PID and has demonstrably served an HTTP request. No privilege escalation,
 shell execution, inherited listening descriptors or PID guessing.
 """
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -90,13 +91,19 @@ def alive(pid):
         return False
 
 
-def request(port, host, url):
-    with socket.create_connection(("127.0.0.1", port), timeout=1) as stream:
+def request(port, host, url, address):
+    with socket.create_connection((address, port), timeout=1) as stream:
         stream.settimeout(1)
         data = (f"GET {url} HTTP/1.1\r\nHost: {host}\r\n"
                 "Connection: close\r\n\r\n").encode()
         stream.sendall(data)
-        return stream.recv(512).startswith(b"HTTP/")
+        line = stream.recv(512).split(b"\r\n", 1)[0]
+        if not line.startswith(b"HTTP/"):
+            return False
+        try:
+            return int(line.split()[1]) < 500
+        except (IndexError, ValueError):
+            return False
 
 
 def main():
@@ -106,6 +113,10 @@ def main():
     parser.add_argument("--old-pid", type=int, required=True)
     parser.add_argument("--binary", type=Path, default=Path("./thttpd"))
     parser.add_argument("--health-host", default="localhost")
+    parser.add_argument("--health-ipv4", default=None,
+                        help="local IPv4 address bound by the server (default 127.0.0.1)")
+    parser.add_argument("--health-ipv6", default=None,
+                        help="local IPv6 address bound by the server (default ::1)")
     parser.add_argument("--health-path", default="/")
     parser.add_argument("--startup-timeout", type=float, default=15)
     parser.add_argument("--drain-timeout", type=float, default=15)
@@ -124,8 +135,24 @@ def main():
         parser.error("both live generations require reuse_port=1")
     if not all(old.get(k) == new.get(k) for k in ("port", "protocol", "host")):
         parser.error("listener port/protocol/host must match across generations")
-    if old.get("protocol") != "ipv4" or old.get("host") not in ("127.0.0.1", "localhost"):
-        parser.error("this controller requires an explicit IPv4 loopback listener")
+    protocol = old.get("protocol")
+    if protocol not in ("ipv4", "ipv6", "both"):
+        parser.error("unsupported listener protocol")
+    probes = []
+    if protocol in ("ipv4", "both"):
+        candidate = args.health_ipv4 or "127.0.0.1"
+        try:
+            ipaddress.IPv4Address(candidate)
+        except ValueError:
+            parser.error("--health-ipv4 must be a numeric IPv4 address")
+        probes.append(candidate)
+    if protocol in ("ipv6", "both"):
+        candidate = args.health_ipv6 or "::1"
+        try:
+            ipaddress.IPv6Address(candidate)
+        except ValueError:
+            parser.error("--health-ipv6 must be a numeric IPv6 address")
+        probes.append(candidate)
     if not old.get("metrics_socket") or not new.get("metrics_socket"):
         parser.error("both generations require distinct metrics_socket paths")
     if host_socket_path(old) == host_socket_path(new):
@@ -190,19 +217,23 @@ def main():
 
             # Confirm this exact generation is accepting, not merely that
             # an old SO_REUSEPORT peer is answering health requests.
-            for _ in range(60):
-                if candidate.poll() is not None:
-                    raise RuntimeError("candidate exited during health checks")
-                try:
-                    request(int(new["port"]), args.health_host, args.health_path)
-                    current = snapshot(new_path, owner_new)
-                    if current.get("accepted_total", 0) > initial.get("accepted_total", 0):
-                        break
-                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
-                    pass
-                time.sleep(0.1)
-            else:
-                raise RuntimeError("candidate has not accepted a probe connection")
+            for address in probes:
+                before = snapshot(new_path, owner_new).get("accepted_total", 0)
+                for _ in range(60):
+                    if candidate.poll() is not None:
+                        raise RuntimeError("candidate exited during health checks")
+                    try:
+                        healthy = request(int(new["port"]), args.health_host,
+                                          args.health_path, address)
+                        current = snapshot(new_path, owner_new)
+                        if (healthy and current.get("accepted_total", 0) > before):
+                            break
+                    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+                        pass
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(
+                        f"candidate has not served a healthy request on {address}")
 
             # Last identity check before sending a signal; pidfds eliminate
             # PID reuse races on modern Linux kernels.
