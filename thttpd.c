@@ -239,6 +239,12 @@ static int numthrottles, maxthrottles;
 
 #define THROTTLE_NOLIMIT -1
 
+/* Bounded HTTP/1.1 persistent connections. The normal close-only benchmark
+ * path incurs no additional event-loop passes or header-cache misses. */
+#ifndef THTTPD_KEEPALIVE_MAX_REQUESTS
+#define THTTPD_KEEPALIVE_MAX_REQUESTS 100
+#endif
+
 typedef struct {
     int conn_state;
     int next_free_connect;
@@ -403,11 +409,6 @@ static void ddos_release(httpd_conn* hc) {
 #define CNST_PAUSING 3
 #define CNST_LINGERING 4
 
-/* Bounded HTTP/1.1 persistent connections. The normal close-only benchmark
- * path incurs no additional event-loop passes or header-cache misses. */
-#ifndef THTTPD_KEEPALIVE_MAX_REQUESTS
-#define THTTPD_KEEPALIVE_MAX_REQUESTS 100
-#endif
 #ifndef THTTPD_KEEPALIVE_IDLE_SECONDS
 #define THTTPD_KEEPALIVE_IDLE_SECONDS 5
 #endif
@@ -817,6 +818,7 @@ int main(int argc, char** argv) {
 
     /* Handle command-line arguments. */
     parse_args(argc, argv);
+    httpd_set_keepalive_enabled(keepalive_enabled);
 
     if (check_config_only) {
         validate_config();
@@ -1859,6 +1861,27 @@ static void read_config(char* filename) {
                     fprintf(stderr, "invalid fd_capacity: %s (64..1048576)\n", value); exit(1);
                 }
                 fdwatch_set_capacity((int)n);
+            } else if (strcasecmp(name, "keepalive") == 0) {
+                value_required(name, value);
+                if (strcmp(value, "0") == 0) keepalive_enabled = 0;
+                else if (strcmp(value, "1") == 0) keepalive_enabled = 1;
+                else { fprintf(stderr, "invalid keepalive: %s (0|1)\n", value); exit(1); }
+            } else if (strcasecmp(name, "keepalive_timeout") == 0 ||
+                       strcasecmp(name, "keepalive_max_requests") == 0) {
+                char* end;
+                unsigned long n;
+                value_required(name, value);
+                errno = 0;
+                n = strtoul(value, &end, 10);
+                if (errno || !*value || *end || n < 1 ||
+                    (strcasecmp(name, "keepalive_timeout") == 0 && n > 120) ||
+                    (strcasecmp(name, "keepalive_max_requests") == 0 && n > 1000)) {
+                    fprintf(stderr, "invalid %s: %s (timeout 1..120, requests 1..1000)\n", name, value);
+                    exit(1);
+                }
+                if (strcasecmp(name, "keepalive_timeout") == 0)
+                    keepalive_timeout = (unsigned int)n;
+                else keepalive_max_requests = (unsigned int)n;
             } else if (strcasecmp(name, "workers") == 0) {
                 char *end; long n;
                 value_required(name, value);
@@ -2618,7 +2641,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
 
     /* The last permitted response must advertise Connection: close.
      * The first request was already counted by ddos_reject() at accept. */
-    if (c->requests_served + 1 >= THTTPD_KEEPALIVE_MAX_REQUESTS)
+    if (c->requests_served + 1 >= keepalive_max_requests)
         hc->keep_alive = 0;
 #if DDOS_ENABLED
     if (c->requests_served != 0 && ddos_reject_reused(hc, tvP->tv_sec)) {
@@ -3230,7 +3253,7 @@ static void idle(ClientData client_data, struct timeval* nowP) {
         switch (c->conn_state) {
         case CNST_READING:
             if (c->requests_served > 0 && c->hc->read_idx == 0 &&
-                nowP->tv_sec - c->active_at >= THTTPD_KEEPALIVE_IDLE_SECONDS) {
+                nowP->tv_sec - c->active_at >= (time_t)keepalive_timeout) {
                 /* Idle persistent socket: silently close, no 408 entity. */
                 clear_connection(c, nowP);
             } else if (nowP->tv_sec - c->started_at >=
