@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'thttpd.c'
+      - 'tests/fuzz_http_framing.c'
+      - 'tests/test_stage1_config.py'
       - 'libhttpd.c'
       - 'tests/benchmark_baseline.py'
       - '.github/workflows/paired-benchmark.yml'

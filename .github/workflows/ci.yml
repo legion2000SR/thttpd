@@ -31,6 +31,10 @@ jobs:
           /tmp/test_fdwatch_epoll
       - name: HTTP regression
         run: python3 tests/test_http_regression.py
+      - name: Stage 1 malformed HTTP security regression
+        run: python3 tests/test_stage1_security.py
+      - name: Stage 1 configuration diagnostics
+        run: python3 tests/test_stage1_config.py
       - name: IPv6 loopback
         run: python3 tests/test_ipv6_loopback.py
       - name: Log rotation
@@ -68,6 +72,10 @@ jobs:
           /tmp/test_fdwatch_epoll_san
       - name: HTTP regression with sanitizers
         run: python3 tests/test_http_regression.py
+      - name: Stage 1 malformed HTTP security regression with sanitizers
+        run: python3 tests/test_stage1_security.py
+      - name: Stage 1 configuration diagnostics with sanitizers
+        run: python3 tests/test_stage1_config.py
       - name: IPv6 loopback with sanitizers
         run: python3 tests/test_ipv6_loopback.py
       - name: Log rotation with sanitizers

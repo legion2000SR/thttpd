@@ -23,6 +23,44 @@ These defaults can be changed **at compile time**, not in `thttpd.conf`:
 
 For example, `CPPFLAGS='-DTHTTPD_HOT_HEADER_SLOTS=1 -DTHTTPD_EPOLL_MAX_EVENTS=2048' ./configure && make -j2` builds with a one-entry header cache and a larger epoll event batch. Rebuild and retest when changing these options. The `fd_capacity` runtime setting still controls the separate per-worker descriptor capacity.
 
+## Stage 1 security regression checks
+
+The shipped example configuration keeps PHP-FPM disabled unless it is explicitly
+needed and configured. Before deployment, run `./thttpd --check-config` and
+review the listening address, document-root permissions, chroot, proxy trust
+and any enabled CGI/PHP handlers.
+
+After building, run `python3 tests/test_stage1_security.py` to exercise a
+reproducible corpus of malformed HTTP versions, Host and request-framing
+headers, and forbidden control bytes. The test checks that malformed requests
+do not receive successful responses or crash the server, and that ordinary
+requests still work. GitHub Actions runs this alongside normal HTTP regression
+coverage, including in the AddressSanitizer/UndefinedBehaviorSanitizer build.
+
+Stage 1 also includes strict numeric validation for `cgilimit` (0–100000) and
+`max_age` (0–31536000), rejection of oversized configuration lines, and
+line-numbered diagnostics for unknown or malformed settings. `--check-config`
+warns about potentially unsafe privilege and filesystem configurations.
+
+The native LLVM libFuzzer harness in `tests/fuzz_http_framing.c` exercises the
+real incremental request-boundary state machine. GitHub Actions runs 4,000
+coverage-guided iterations with AddressSanitizer and UndefinedBehaviorSanitizer.
+To reproduce it after `./configure`:
+
+```sh
+clang -O1 -g -I. -fvisibility=hidden -ffunction-sections -fdata-sections \\
+  -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined \\
+  tests/fuzz_http_framing.c http_framing.c \\
+  -Wl,--gc-sections -o /tmp/thttpd_fuzz_framing
+/tmp/thttpd_fuzz_framing -runs=4000 -max_len=16384
+python3 tests/test_stage1_config.py
+```
+
+The in-process harness covers request *framing*, not all header semantics or
+request-body processing. The separate black-box suite checks selected invalid
+HTTP headers against a running daemon. Neither is a security guarantee;
+expanded header-parser fuzzing remains future work.
+
 ## Build and run
 
 ```sh
