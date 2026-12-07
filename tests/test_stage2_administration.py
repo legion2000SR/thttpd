@@ -158,6 +158,42 @@ class Stage2Administration(unittest.TestCase):
             diagnostic = self.last_proc.stderr.read().decode(errors="replace")
             self.assertEqual(status, 0, diagnostic)
 
+    def test_vhost_symlink_root_rejected_at_startup(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-roots-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o755)
+            real = root / "real"
+            real.mkdir(mode=0o755)
+            (root / "mapped").symlink_to(real, target_is_directory=True)
+            conf = root / "thttpd.conf"
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            conf.write_text(f"port={port}\nprotocol=ipv4\ndir={root}\n"
+                            "user=nobody\nchroot=0\nworkers=1\n"
+                            "ddos_enabled=0\nphp_enabled=0\nvhost=1\n"
+                            "vhost_map=secure.test:mapped\n")
+            conf.chmod(0o644)
+
+            def drop():
+                if os.geteuid() == 0:
+                    user = pwd.getpwnam("nobody")
+                    os.setgroups([])
+                    os.setgid(user.pw_gid)
+                    os.setuid(user.pw_uid)
+
+            proc = subprocess.Popen([str(SERVER), "-C", str(conf), "-D"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    preexec_fn=drop if os.name == "posix" else None)
+            try:
+                _, errors = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                self.fail("Server accepted symlinked vhost root")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(b"named vhost root", errors)
+
     def test_static_only_requires_vhosting(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-policy-") as temp:
             conf = pathlib.Path(temp) / "thttpd.conf"
