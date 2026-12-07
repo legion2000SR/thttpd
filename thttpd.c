@@ -65,6 +65,7 @@
 #define _XOPEN_SOURCE 500
 #include <signal.h>
 
+#include "admin_metrics.h"
 #include "fdwatch.h"
 #include "libhttpd.h"
 #include "mmc.h"
@@ -374,6 +375,8 @@ int stats_simultaneous;
 
 static volatile sig_atomic_t got_usr2, supervisor_stats;
 static int structured_stats = 0;
+static char* metrics_socket;
+static int metrics_fd = -1;
 static int static_only_vhost_count = 0;
 static void supervisor_usr2(int sig) { (void)sig; supervisor_stats = 1; }
 static volatile int got_hup, got_usr1, watchdog_flag;
@@ -1166,11 +1169,25 @@ int main(int argc, char** argv) {
 
     /* Shared DDoS accounting was initialized before chroot and is inherited. */
 
+    /* Monitoring is off unless explicitly enabled. With one worker, an
+     * opted-in metrics socket also enables a small unprivileged supervisor. */
+    if (metrics_socket) {
+        if (admin_metrics_shared_init() < 0) {
+            perror("metrics shared counters");
+            exit(1);
+        }
+        metrics_fd = admin_metrics_listen(metrics_socket);
+        if (metrics_fd < 0) {
+            perror("metrics_socket");
+            exit(1);
+        }
+    }
+
     /* Prefork event-loop workers. The supervisor retains the PID file and
      * monitors the workers; every child shares the already-bound listeners.
      * DDoS request and active-connection limits are shared across workers.
      */
-    if (worker_count > 1) {
+    if (worker_count > 1 || metrics_socket) {
         thttpd_set_title("thttpd: %s [listener:%u] [root:%s]", process_executable, (unsigned)port, process_docroot);
         pid_t *children = calloc((size_t)worker_count, sizeof(*children));
         int i, alive = 0;
@@ -1180,6 +1197,7 @@ int main(int argc, char** argv) {
             if (child < 0) { perror("fork worker"); supervisor_stop = 1; break; }
             if (child == 0) {
                 worker_slot = i;
+                if (metrics_fd >= 0) { (void)close(metrics_fd); metrics_fd = -1; }
                 thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
                 free(children);
                 if (fdwatch_after_fork() < 0) _exit(1);
@@ -1204,6 +1222,8 @@ int main(int argc, char** argv) {
             while (alive > 0) {
                 pid_t done;
                 if (supervisor_stop && !shutting_down) shutting_down = 1;
+                if (metrics_fd >= 0)
+                    admin_metrics_serve(metrics_fd, (unsigned)worker_count, getpid());
                 if (supervisor_stats) {
                     supervisor_stats = 0;
                     for (i = 0; i < worker_count; ++i)
@@ -1236,6 +1256,7 @@ int main(int argc, char** argv) {
                     if (children[i] != done) continue;
                     children[i] = 0;
                     --alive;
+                    admin_metrics_reset_worker(i);
 #if DDOS_ENABLED
                     ddos_reset_slot(i);
 #endif
@@ -1249,6 +1270,7 @@ int main(int argc, char** argv) {
                             pid_t child = fork();
                             if (child == 0) {
                                 worker_slot = i;
+                                if (metrics_fd >= 0) { (void)close(metrics_fd); metrics_fd = -1; }
                                 thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
                                 free(children);
                                 signal(SIGTERM, handle_term);
@@ -1274,6 +1296,8 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
+            if (metrics_fd >= 0)
+                admin_metrics_cleanup(metrics_fd, metrics_socket);
             free(children);
             closelog();
             exit(shutting_down && !supervisor_graceful ? 1 : 0);
@@ -1795,6 +1819,14 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "host") == 0) {
                 value_required(name, value);
                 hostname = e_strdup(value);
+            } else if (strcasecmp(name, "metrics_socket") == 0) {
+                value_required(name, value);
+                if (value[0] != '/' || strlen(value) >= 108) {
+                    fprintf(stderr, "%s:%lu: metrics_socket must be an absolute Unix socket path shorter than 108 bytes\n",
+                            filename, config_line);
+                    exit(1);
+                }
+                metrics_socket = e_strdup(value);
             } else if (strcasecmp(name, "stats_format") == 0) {
                 value_required(name, value);
                 if (strcasecmp(value, "text") == 0) structured_stats = 0;
@@ -2321,6 +2353,7 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         fdwatch_add_fd(c->hc->conn_fd, c, FDW_READ);
 
         ++stats_connections;
+        admin_metrics_accepted(worker_slot);
         if (num_connects > stats_simultaneous)
             stats_simultaneous = num_connects;
     }
@@ -2922,6 +2955,7 @@ static void clear_connection(connecttab* c, struct timeval* tvP) {
 
 static void really_clear_connection(connecttab* c, struct timeval* tvP) {
     stats_bytes += c->hc->bytes_sent;
+    admin_metrics_completed((long long)c->hc->bytes_sent, worker_slot);
     if (c->conn_state != CNST_PAUSING) {
         /* Forked CGI children may hold another reference to a client fd.
          * Retain explicit removal if there are active CGI children. */
