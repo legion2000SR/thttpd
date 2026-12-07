@@ -1997,6 +1997,7 @@ void httpd_reset_request(httpd_conn* hc) {
     hc->contenttype = "";
     hc->reqhost[0] = '\0';
     hc->hdrhost = "";
+    hc->hdrhost_port = 0;
     hc->hostdir[0] = '\0';
     hc->authorization = "";
     hc->remoteuser[0] = '\0';
@@ -2351,6 +2352,7 @@ int httpd_parse_request(httpd_conn* hc) {
                 hc->useragent = cp;
             } else if (strncasecmp(buf, "Host:", 5) == 0) {
                 char* portsep;
+                unsigned long port_number;
                 if (saw_host++) {
                     httpd_send_err(hc, 400, httpd_err400title, "",
                             httpd_err400form, "");
@@ -2375,13 +2377,14 @@ int httpd_parse_request(httpd_conn* hc) {
                     for (digit = portsep + 1; *digit != '\0'; ++digit)
                         if (!isdigit((unsigned char) *digit))
                             break;
+                    port_number = strtoul(portsep + 1, (char**) 0, 10);
                     if (digit == portsep + 1 || *digit != '\0' ||
-                            strtoul(portsep + 1, (char**) 0, 10) == 0 ||
-                            strtoul(portsep + 1, (char**) 0, 10) > 65535UL) {
+                            port_number == 0 || port_number > 65535UL) {
                         httpd_send_err(hc, 400, httpd_err400title, "",
                                 httpd_err400form, "");
                         return -1;
                     }
+                    hc->hdrhost_port = (unsigned short)port_number;
                     *portsep = '\0';
                 }
                 if (!valid_vhost_name(hc->hdrhost)) {
@@ -3273,6 +3276,7 @@ make_envp(httpd_conn* hc) {
     int envn;
     char* cp;
     char buf[256];
+    char http_authority[512];
 #if PHP_ENABLED
     char php_docroot[PATH_MAX];
     const char *script_name;
@@ -3360,8 +3364,19 @@ make_envp(httpd_conn* hc) {
         envp[envn++] = build_env("HTTP_COOKIE=%s", hc->cookie);
     if (hc->contenttype[0] != '\0')
         envp[envn++] = build_env("CONTENT_TYPE=%s", hc->contenttype);
-    if (hc->hdrhost[0] != '\0')
-        envp[envn++] = build_env("HTTP_HOST=%s", hc->hdrhost);
+    if (hc->hdrhost[0] != '\0') {
+        /* The router validates and strips the optional Host port from
+         * hdrhost. PHP must still receive the original authority (including
+         * a non-default port), otherwise WordPress canonically redirects
+         * back to the same URL forever. Keep vhost lookups port-free. */
+        if (hc->hdrhost_port != 0)
+            (void) snprintf(http_authority, sizeof(http_authority),
+                            "%s:%u", hc->hdrhost, (unsigned)hc->hdrhost_port);
+        else
+            (void) snprintf(http_authority, sizeof(http_authority),
+                            "%s", hc->hdrhost);
+        envp[envn++] = build_env("HTTP_HOST=%s", http_authority);
+    }
     if (hc->contentlength != -1) {
         (void) my_snprintf(buf, sizeof(buf), "%lu",
                 (unsigned long) hc->contentlength);
