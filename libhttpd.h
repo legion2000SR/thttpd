@@ -154,6 +154,7 @@ typedef struct {
     int tildemapped;	/* this connection got tilde-mapped */
     off_t first_byte_index, last_byte_index;
     int keep_alive;
+    int keepalive_static_response; /* safe, explicitly length-delimited static entity */
     int should_linger;
     struct stat sb;
     int conn_fd;
