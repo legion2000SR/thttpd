@@ -248,6 +248,46 @@ class Stage2Administration(unittest.TestCase):
             self.assertGreater(record["bytes_sent_total"], 0)
             self.assertGreaterEqual(record["peak_active"], 1)
 
+    def test_reload_validation_failure_keeps_old_server(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-rollback-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o755)
+            (root / "index.html").write_text("ORIGINAL_STILL_UP")
+            (root / "index.html").chmod(0o644)
+            admin = root / "admin"
+            admin.mkdir(mode=0o700)
+            if os.geteuid() == 0:
+                user = pwd.getpwnam("nobody")
+                os.chown(admin, user.pw_uid, user.pw_gid)
+            old_socket = admin / "old.sock"
+            port = self.start_server(root, extra=(
+                "workers=2\nreuse_port=1\n"
+                f"metrics_socket={old_socket}\n"
+            ))
+            proc = self.last_proc
+            candidate = root / "broken.conf"
+            candidate.write_text(
+                f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\n"
+                f"dir={root}\nuser=nobody\nchroot=0\nworkers=2\n"
+                "reuse_port=1\n"
+                f"metrics_socket={admin / 'new.sock'}\n"
+                "log_format=invalid\n"
+            )
+            candidate.chmod(0o644)
+            script = SERVER.parent / "tools" / "rolling_reload.py"
+            result = subprocess.run(
+                [sys.executable, str(script), "--binary", str(SERVER),
+                 "--old-config", str(root / "thttpd.conf"),
+                 "--new-config", str(candidate), "--old-pid", str(proc.pid)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("candidate configuration rejected", result.stderr)
+            self.assertIsNone(proc.poll(), "old generation terminated after rejected reload")
+            response = self.request(
+                port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            self.assertIn(b"ORIGINAL_STILL_UP", response)
+
     def test_verified_rolling_reload(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-reload-") as temp:
             root = pathlib.Path(temp)
