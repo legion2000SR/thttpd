@@ -121,19 +121,36 @@ class Stage2Administration(unittest.TestCase):
             (site / "index.php").write_text("<?php echo 'unsafe';")
             for name in ("index.html", "index.php"):
                 (site / name).chmod(0o644)
+            cgi = site / "cgi-bin"
+            cgi.mkdir(mode=0o755)
+            script = cgi / "launch.sh"
+            script.write_text("#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\nUNSAFE\\n'\n")
+            script.chmod(0o755)
             port = self.start_server(root, extra=(
                 "vhost=1\nvhost_map=secure.test:site\n"
                 "vhost_static_only=secure.test\n"
+                "cgipat=*cgi-bin/*\n"
             ))
             for method, path, expected in (
                 ("GET", "/index.html", 200),
                 ("GET", "/index.php", 403),
+                ("GET", "/cgi-bin/launch.sh", 403),
                 ("POST", "/index.html", 403),
             ):
                 with self.subTest(method=method, path=path):
                     request = f"{method} {path} HTTP/1.1\r\nHost: secure.test\r\n\r\n".encode()
                     response = self.request(port, request)
                     self.assertIn(str(expected).encode(), response.split(b"\r\n", 1)[0])
+
+    def test_invalid_stats_format_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-stats-") as temp:
+            conf = pathlib.Path(temp) / "thttpd.conf"
+            conf.write_text("port=8080\\nprotocol=ipv4\\ndir=" + temp +
+                            "\\nuser=nobody\\nchroot=1\\nstats_format=xml\\n")
+            proc = subprocess.run([str(SERVER), "-C", str(conf), "--check-config"],
+                                  capture_output=True, timeout=10)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(b"invalid stats_format", proc.stderr)
 
     def test_invalid_log_format_rejected(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-config-") as temp:
