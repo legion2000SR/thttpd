@@ -75,6 +75,34 @@ class HTTPRegression(unittest.TestCase):
                 data.extend(chunk)
             return bytes(data)
 
+    def test_delayed_and_fragmented_initial_request(self):
+        """An optimistic accept/read must retain EPOLLIN after EAGAIN or
+        an incomplete request, rather than losing a delayed HTTP client."""
+        requests = [
+            (b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n', None),
+            (b'GET /index.html HTTP/1.1\r\n', b'Host: localhost\r\n\r\n'),
+        ]
+        for first, second in requests:
+            with self.subTest(fragmented=second is not None):
+                with socket.create_connection(('127.0.0.1', self.port),
+                                              timeout=3) as sock:
+                    sock.settimeout(3)
+                    # Let the server accept before the request becomes ready.
+                    time.sleep(0.04)
+                    sock.sendall(first)
+                    if second is not None:
+                        time.sleep(0.04)
+                        sock.sendall(second)
+                    sock.shutdown(socket.SHUT_WR)
+                    response = bytearray()
+                    while True:
+                        block = sock.recv(65536)
+                        if not block:
+                            break
+                        response.extend(block)
+                self.assertIn(b'200 OK', response.split(b'\r\n', 1)[0])
+                self.assertIn(b'REGRESSION_OK', response)
+
     def test_normal_http_and_security_headers(self):
         r = self.request(b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n')
         self.assertIn(b'200 OK', r.split(b'\r\n', 1)[0])
