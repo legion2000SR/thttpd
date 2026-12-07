@@ -155,6 +155,7 @@ typedef struct {
     off_t first_byte_index, last_byte_index;
     int keep_alive;
     int keepalive_static_response; /* safe, explicitly length-delimited static entity */
+    int php_front_controller; /* rewritten to root index.php; retain original REQUEST_URI */
     int should_linger;
     struct stat sb;
     int conn_fd;
