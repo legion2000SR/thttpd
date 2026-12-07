@@ -1,0 +1,42 @@
+name: Profile static-file syscall hotspots
+
+on:
+  push:
+    paths:
+      - 'tests/profile_static_syscalls.py'
+      - '.github/workflows/profile-static-syscalls.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install profiling dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx strace
+      - name: Build candidate and unchanged master baseline
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          bash ./configure
+          make -j2
+          git worktree add /tmp/thttpd-profile-baseline origin/master
+          (cd /tmp/thttpd-profile-baseline && autoreconf -fiv && bash ./configure && make -j2)
+      - name: Syntax check profile tool
+        run: python3 -m py_compile tests/profile_static_syscalls.py
+      - name: Profile completed 64 KiB and 1 MiB requests
+        run: |
+          set -euo pipefail
+          python3 tests/profile_static_syscalls.py --baseline /tmp/thttpd-profile-baseline/thttpd --requests 150 --concurrency 30 | tee static-syscall-profile.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: static-syscall-profile
+          path: static-syscall-profile.txt
+          if-no-files-found: warn
