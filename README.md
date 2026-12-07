@@ -20,8 +20,9 @@ a globally aggregated figure. The default remains `stats_format=text`.
 A virtual host can opt out of script execution with
 `vhost_static_only=example.com`. This denies POST, CGI and PHP on that host,
 while allowing ordinary static GET/HEAD. The directive may be repeated for
-different hostnames and is intended for use with `vhost=1` and named virtual
-hosts.
+different hostnames and requires `vhost=1`. Explicit named virtual-host roots
+must exist as real directories when the daemon starts; symlinked roots are
+rejected to prevent cross-site path traversal.
 
 **Graceful drain:** Send SIGUSR1 to the supervisor to stop accepting new
 connections and allow workers to finish current requests before shutdown.
