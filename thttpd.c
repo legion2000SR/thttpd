@@ -2342,18 +2342,21 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
      * sendfile can take over as soon as the response headers are sent. */
     if (hc->sendfile_fd == -1 && hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD &&
         c->next_byte_index < c->end_byte_index) {
-        int fd = mmc_dup_cached_fd(hc->file_address, &hc->sb);
-        if (fd < 0)
+        int fd = mmc_get_cached_fd(hc->file_address, &hc->sb);
+        int borrowed = fd >= 0;
+        if (!borrowed)
             fd = open(hc->expnfilename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             struct stat st;
             if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
                 st.st_dev == hc->sb.st_dev && st.st_ino == hc->sb.st_ino &&
                 st.st_size == hc->sb.st_size && st.st_mtime == hc->sb.st_mtime &&
-                st.st_ctime == hc->sb.st_ctime)
+                st.st_ctime == hc->sb.st_ctime) {
                 hc->sendfile_fd = fd;
-            else {
-                (void) close(fd);
+                hc->sendfile_fd_borrowed = borrowed;
+            } else {
+                if (!borrowed)
+                    (void) close(fd);
                 hc->sendfile_fd = -2;
             }
         } else
@@ -2367,11 +2370,6 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-    /* A failed interest change must not strand a live connection. */
-    if (fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE) < 0) {
-        clear_connection(c, tvP);
-        return;
-    }
 #if defined(__linux__) && defined(TCP_CORK)
     /* For a full, unthrottled sendfile response, hold the short headers
      * until the first file-body packet. Release the cork on every close
@@ -2385,16 +2383,21 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     }
 #endif
 #ifdef __linux__
-    /* A bounded pair of immediate writes avoids a separate epoll turn for
-     * headers and another turn for the first sendfile chunk. Nonblocking
-     * sockets, EAGAIN handling and the usual 1 MiB per-call limit are
-     * unchanged. Only unthrottled verified sendfile responses qualify. */
+    /* Try the immediate header/body writes before modifying epoll interest.
+     * Completed responses need no EPOLL_CTL_MOD; pending ones will register
+     * EPOLLOUT after the bounded attempt. The socket remains nonblocking. */
     if (hc->sendfile_fd >= 0 && c->max_limit == THROTTLE_NOLIMIT) {
         handle_send(c, tvP);
         if (c->conn_state == CNST_SENDING && hc->responselen == 0)
             handle_send(c, tvP);
     }
 #endif
+    /* Immediate writes may have closed or paused this connection. */
+    if (c->conn_state != CNST_SENDING)
+        return;
+    /* Unfinished responses still need writable readiness notifications. */
+    if (fdwatch_change_fd(hc->conn_fd, c, FDW_WRITE) < 0)
+        clear_connection(c, tvP);
 }
 
 static void handle_send(connecttab* c, struct timeval* tvP) {
@@ -2434,8 +2437,10 @@ send_more:
         }
         if (sz < 0 && (errno == EINVAL || errno == ENOSYS ||
                        errno == EOPNOTSUPP)) {
-            (void) close(hc->sendfile_fd);
+            if (!hc->sendfile_fd_borrowed)
+                (void) close(hc->sendfile_fd);
             hc->sendfile_fd = -2;
+            hc->sendfile_fd_borrowed = 0;
             /* Fall back to the already authorised mmap. */
             sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
                        MIN(c->end_byte_index - c->next_byte_index, max_bytes));
