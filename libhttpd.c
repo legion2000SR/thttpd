@@ -25,6 +25,10 @@
  ** SUCH DAMAGE.
  */
 
+/* Linux accept4() exposes SOCK_NONBLOCK and SOCK_CLOEXEC atomically. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
 #include "config.h"
 #include "version.h"
 
@@ -1821,6 +1825,7 @@ expand_symlinks(char* path, char** restP, int no_symlink_check, int tildemapped)
 int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     httpd_sockaddr sa;
     socklen_t sz;
+    int accepted_nonblocking = 0;
 
     if (!hc->initialized) {
         /* A partially allocated connection can be retried after ENOMEM.
@@ -1868,16 +1873,25 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
         hc->initialized = 1;
     }
 
-    /* Accept the new connection. */
+    /* Avoid two fcntl() calls per accepted client on modern Linux.  Keep
+     * accept() for other OSes and older kernels without accept4(). */
     sz = sizeof(sa);
+#if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+    hc->conn_fd = accept4(listen_fd, &sa.sa, &sz,
+                          SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (hc->conn_fd >= 0)
+        accepted_nonblocking = 1;
+    else if (errno == ENOSYS || errno == EINVAL) {
+        sz = sizeof(sa);
+        hc->conn_fd = accept(listen_fd, &sa.sa, &sz);
+    }
+#else
     hc->conn_fd = accept(listen_fd, &sa.sa, &sz);
+#endif
     if (hc->conn_fd < 0) {
-        if (errno == EWOULDBLOCK)
+        if (errno == EWOULDBLOCK || errno == EAGAIN)
             return GC_NO_MORE;
-        /* ECONNABORTED means the connection was closed by the client while
-         ** it was waiting in the listen queue.  It's not worth logging.
-         */
-        if (errno != ECONNABORTED)
+        if (errno != ECONNABORTED && errno != EINTR)
             syslog(LOG_ERR, "accept - %m");
         return GC_FAIL;
     }
@@ -1887,7 +1901,14 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
         hc->conn_fd = -1;
         return GC_FAIL;
     }
-    (void) fcntl(hc->conn_fd, F_SETFD, 1);
+    if (!accepted_nonblocking &&
+        fcntl(hc->conn_fd, F_SETFD, FD_CLOEXEC) < 0) {
+        syslog(LOG_ERR, "fcntl(FD_CLOEXEC) - %m");
+        (void) close(hc->conn_fd);
+        hc->conn_fd = -1;
+        return GC_FAIL;
+    }
+    hc->accepted_nonblocking = accepted_nonblocking;
     hc->hs = hs;
     (void) memset(&hc->client_addr, 0, sizeof(hc->client_addr));
     (void) memmove(&hc->client_addr, &sa, sockaddr_len(&sa));

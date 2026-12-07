@@ -66,7 +66,7 @@
 /* Only large hot static files retain a backing descriptor. Keep an
  * explicit bound so serving many distinct files cannot exhaust the
  * worker's available socket descriptors. */
-#define MMC_LARGE_FILE_BYTES (256 * 1024)
+#define MMC_LARGE_FILE_BYTES THTTPD_SENDFILE_THRESHOLD
 #define MMC_MAX_BACKING_FDS 32
 static int backing_fd_count = 0;
 #endif

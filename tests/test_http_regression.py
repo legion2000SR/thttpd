@@ -150,6 +150,27 @@ class HTTPRegression(unittest.TestCase):
             self.assertIn(b'206' if header else b'200',
                           head.split(b'\r\n', 1)[0])
 
+    def test_medium_file_range_boundaries(self):
+        """Catch body/header corruption when tuning the sendfile crossover."""
+        for size in (16384, 32768, 65536, 131072, 262144):
+            payload = bytes(range(256)) * (size // 256)
+            target = self.root / f'medium-{size}.bin'
+            target.write_bytes(payload)
+            target.chmod(0o644)
+            for extra, expected in (
+                (b'', payload),
+                (b'Range: bytes=1-4095\r\n', payload[1:4096]),
+                (f'Range: bytes={size-8}-{size-1}\r\n'.encode(), payload[-8:]),
+            ):
+                response = self.request(
+                    f'GET /medium-{size}.bin HTTP/1.1\r\nHost: localhost\r\n'.encode()
+                    + extra + b'\r\n')
+                head, marker, body = response.partition(b'\r\n\r\n')
+                self.assertTrue(marker)
+                self.assertIn(b'206' if extra else b'200',
+                              head.split(b'\r\n', 1)[0])
+                self.assertEqual(body, expected)
+
     def test_large_cached_file_replacement(self):
         """Hot sendfile descriptors must not serve a replaced pathname."""
         path = self.root / 'cache-replace.bin'

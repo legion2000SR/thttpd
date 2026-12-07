@@ -41,8 +41,6 @@
 #include <sys/uio.h>
 #ifdef __linux__
 #include <sys/sendfile.h>
-/* Prefer a single writev() for medium files; avoid an extra file open. */
-#define THTTPD_SENDFILE_THRESHOLD (256 * 1024)
 #endif
 #include <netinet/tcp.h>
 
@@ -2195,8 +2193,9 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         c->numtnums = 0;
         c->tcp_corked = 0;
 
-        /* Set the connection file descriptor to no-delay mode. */
-        httpd_set_ndelay(c->hc->conn_fd);
+        /* accept4() already set O_NONBLOCK atomically on Linux. */
+        if (!c->hc->accepted_nonblocking)
+            httpd_set_ndelay(c->hc->conn_fd);
 
         fdwatch_add_fd(c->hc->conn_fd, c, FDW_READ);
 
