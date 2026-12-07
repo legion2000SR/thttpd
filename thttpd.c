@@ -251,7 +251,6 @@ typedef struct {
     Timer* linger_timer;
     long wouldblock_delay;
     int tcp_corked; /* Linux: batch static-file headers with sendfile body. */
-    int sendfile_header_msg_more; /* 64 KiB fast path, header-only MSG_MORE. */
     off_t bytes;
     off_t end_byte_index;
     off_t next_byte_index;
@@ -2453,7 +2452,6 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         c->next_byte_index = 0;
         c->numtnums = 0;
         c->tcp_corked = 0;
-        c->sendfile_header_msg_more = 0;
 
         /* accept4() already set O_NONBLOCK atomically on Linux. */
         if (!c->hc->accepted_nonblocking)
@@ -2632,26 +2630,15 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     c->wouldblock_delay = 0;
     client_data.p = c;
 
-#if defined(__linux__) && defined(MSG_MORE)
-    /* For an ordinary 64 KiB full-file transfer, MSG_MORE on the header
-     * coalesces it with the immediately following sendfile() without
-     * toggling TCP_NODELAY and TCP_CORK for each short-lived connection.
-     * Keep the established path for every other size, range or throttle. */
-    if (hc->sendfile_fd >= 0 && !hc->got_range &&
-        c->max_limit == THROTTLE_NOLIMIT &&
-        c->end_byte_index - c->next_byte_index == (off_t)65536)
-        c->sendfile_header_msg_more = 1;
-#endif
-#if defined(__linux__) && defined(TCP_CORK)
+ #if defined(__linux__) && defined(TCP_CORK)
     /* Match the original socket setting for large sendfile transfers.
      * Inherited TCP_NODELAY helps mapped files, but sendfile uses TCP_CORK
      * to coalesce headers with the file body. Turn NODELAY back off for
      * that path, preserving its previously proven transfer behaviour.
      * If TCP_CORK then fails, the regular per-request fallback enables
      * TCP_NODELAY again. */
-    if (!c->sendfile_header_msg_more && hc->accepted_nodelay &&
-        hc->sendfile_fd >= 0 && !hc->got_range &&
-        c->max_limit == THROTTLE_NOLIMIT) {
+    if (hc->accepted_nodelay && hc->sendfile_fd >= 0 &&
+        !hc->got_range && c->max_limit == THROTTLE_NOLIMIT) {
         int off = 0;
         if (setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
                        (char*) &off, sizeof(off)) == 0)
@@ -2660,8 +2647,8 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     /* For a full, unthrottled sendfile response, hold the short headers
      * until the first file-body packet. Release the cork on every close
      * path, including errors and lingering-close transitions. */
-    if (!c->sendfile_header_msg_more && hc->sendfile_fd >= 0 &&
-        !hc->got_range && c->max_limit == THROTTLE_NOLIMIT) {
+    if (hc->sendfile_fd >= 0 && !hc->got_range &&
+        c->max_limit == THROTTLE_NOLIMIT) {
         int on = 1;
         if (setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_CORK,
                        (char*) &on, sizeof(on)) == 0)
@@ -2681,12 +2668,18 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
                           (char*) &on, sizeof(on));
     }
 #ifdef __linux__
-    /* Try the immediate header/body writes before modifying epoll interest.
-     * Completed responses need no EPOLL_CTL_MOD; pending ones will register
-     * EPOLLOUT after the bounded attempt. The socket remains nonblocking. */
-    if (hc->sendfile_fd >= 0 && c->max_limit == THROTTLE_NOLIMIT) {
+    /* Complete cached 64 KiB responses immediately with writev when the
+     * nonblocking socket has space. This avoids one epoll transition for
+     * the hot single-connection case. On partial writes or EAGAIN the
+     * existing FDW_WRITE path takes over unchanged. Large sendfile
+     * responses retain their original bounded eager dispatch. */
+    if (c->max_limit == THROTTLE_NOLIMIT &&
+        (hc->sendfile_fd >= 0 ||
+         (hc->sendfile_fd < 0 && hc->file_address != (char*)0 &&
+          c->end_byte_index - c->next_byte_index == (off_t)65536))) {
         handle_send(c, tvP);
-        if (c->conn_state == CNST_SENDING && hc->responselen == 0)
+        if (hc->sendfile_fd >= 0 && c->conn_state == CNST_SENDING &&
+            hc->responselen == 0)
             handle_send(c, tvP);
     }
 #endif
@@ -2752,12 +2745,7 @@ send_more:
 #ifdef __linux__
         /* Keep the body untouched so the next writable event can sendfile it. */
         if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD && c->end_byte_index > c->next_byte_index) {
-#if defined(MSG_MORE)
-            if (c->sendfile_header_msg_more)
-                sz = send(hc->conn_fd, hc->response, (size_t)hc->responselen, MSG_MORE);
-            else
-#endif
-                sz = write(hc->conn_fd, hc->response, hc->responselen);
+            sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else
 #endif
         {
