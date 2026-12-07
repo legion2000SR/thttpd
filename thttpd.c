@@ -3253,10 +3253,11 @@ static void idle(ClientData client_data, struct timeval* nowP) {
         c = &connects[cnum];
         switch (c->conn_state) {
         case CNST_READING:
-            if (c->requests_served > 0 && c->hc->read_idx == 0 &&
-                nowP->tv_sec - c->active_at >= (time_t)keepalive_timeout) {
-                /* Idle persistent socket: silently close, no 408 entity. */
-                clear_connection(c, nowP);
+            if (c->requests_served > 0 && c->hc->read_idx == 0) {
+                /* Idle persistent sockets use the configured idle timeout,
+                 * not the shorter incomplete-header read timeout. */
+                if (nowP->tv_sec - c->active_at >= (time_t)keepalive_timeout)
+                    clear_connection(c, nowP);
             } else if (nowP->tv_sec - c->started_at >=
 #if DDOS_ENABLED
                 DDOS_HEADER_TIMEOUT_SECONDS
