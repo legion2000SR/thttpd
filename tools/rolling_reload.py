@@ -134,9 +134,16 @@ def main():
         parser.error("new pidfile must not overwrite the old pidfile")
 
     try:
-        owner_old, owner_new = effective_user(old), effective_user(new)
-        if owner_old.pw_uid != owner_new.pw_uid:
-            raise ValueError("runtime UID must not change during the handoff")
+        # The 'user=' setting only determines the account when started
+        # as root. An already-unprivileged daemon runs as its caller.
+        # The old authenticated socket's owner is the authoritative UID.
+        if old.get("user") != new.get("user"):
+            raise ValueError("configured worker user must not change during handoff")
+        old_uid = host_socket_path(old).stat().st_uid
+        owner_old = pwd.getpwuid(old_uid)
+        owner_new = owner_old
+        if os.geteuid() != 0 and os.geteuid() != old_uid:
+            raise ValueError("controller must run as root or the active daemon UID")
         old_data = snapshot(host_socket_path(old), owner_old)
         if old_data.get("pid") != args.old_pid or not alive(args.old_pid):
             raise ValueError("old PID does not match its authenticated metrics socket")
