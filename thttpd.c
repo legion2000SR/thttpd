@@ -212,7 +212,8 @@ static int worker_count = 1;
 static volatile sig_atomic_t supervisor_stop = 0;
 static volatile sig_atomic_t supervisor_graceful = 0;
 static void supervisor_signal(int sig) {
-    if (sig == SIGUSR1) supervisor_graceful = 1;
+    /* A later SIGTERM/SIGINT must override an earlier graceful drain. */
+    supervisor_graceful = (sig == SIGUSR1);
     supervisor_stop = 1;
 }
 static char* user;
