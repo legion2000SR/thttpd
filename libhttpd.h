@@ -131,6 +131,7 @@ typedef struct {
     char* contenttype;
     char* reqhost;
     char* hdrhost;
+    unsigned short hdrhost_port; /* validated explicit Host port; 0 if absent */
     char* hostdir;
     char* authorization;
     char* if_none_match;
