@@ -147,10 +147,10 @@ class RealPHPFPM(unittest.TestCase):
         if hasattr(cls, "temp"):
             cls.temp.cleanup()
 
-    def request(self, method, path, body=b""):
+    def request(self, method, path, body=b"", host="localhost"):
         payload = (
             f"{method} {path} HTTP/1.1\r\n"
-            "Host: localhost\r\nConnection: close\r\n"
+            f"Host: {host}\r\nConnection: close\r\n"
             + (f"Content-Length: {len(body)}\r\nContent-Type: text/plain\r\n"
                if method == "POST" else "")
             + "\r\n"
@@ -188,6 +188,21 @@ class RealPHPFPM(unittest.TestCase):
         head, data = self.request("HEAD", "/index.php")
         self.assertIn(b"200", head.splitlines()[0])
         self.assertEqual(data, b"")
+
+    def test_explicit_host_port_reaches_php(self):
+        """Preserve Host authority so canonical WordPress URLs do not loop."""
+        expected_host = f"localhost:{self.port}"
+        head, data = self.request("GET", "/index.php", host=expected_host)
+        self.assertIn(b"200", head.splitlines()[0])
+        info = json.loads(data)
+        self.assertEqual(info["host"], expected_host)
+
+    def test_explicit_ipv4_host_port_reaches_php(self):
+        expected_host = f"127.0.0.1:{self.port}"
+        head, data = self.request("GET", "/index.php", host=expected_host)
+        self.assertIn(b"200", head.splitlines()[0])
+        info = json.loads(data)
+        self.assertEqual(info["host"], expected_host)
 
     def test_static_assets_bypass_php(self):
         head, data = self.request("GET", "/test.css")
