@@ -707,15 +707,25 @@ int main(int argc, char** argv) {
     int gotv4, gotv6;
     struct timeval tv;
 
-    thttpd_title_reserve(&argc, &argv);
-    thttpd_title_init(argc, argv);
+    /* Configuration checks do not need writable process titles.
+     * Avoid allocating copies of argv/environ for this short-lived path. */
+    {
+        int i, checking = 0;
+        for (i = 1; i < argc; ++i)
+            if (strcmp(argv[i], "--check-config") == 0)
+                checking = 1;
+        if (!checking) {
+            thttpd_title_reserve(&argc, &argv);
+            thttpd_title_init(argc, argv);
 #ifdef __linux__
-    if (thttpd_title_had_padding && argc > 1 && strlen(argv[argc - 1]) == 511 &&
-        strspn(argv[argc - 1], " ") == 511) {
-        --argc;
-        argv[argc] = NULL;
-    }
+            if (thttpd_title_had_padding && argc > 1 && strlen(argv[argc - 1]) == 511 &&
+                strspn(argv[argc - 1], " ") == 511) {
+                --argc;
+                argv[argc] = NULL;
+            }
 #endif
+        }
+    }
     argv0 = argv[0];
     if (!realpath(argv0, process_executable))
         snprintf(process_executable, sizeof(process_executable), "%s", argv0);
