@@ -154,7 +154,9 @@ class Stage2Administration(unittest.TestCase):
             response = self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
             self.assertIn(b"DRAIN_OK", response)
             os.kill(self.last_proc.pid, signal.SIGUSR1)
-            self.assertEqual(self.last_proc.wait(timeout=8), 0)
+            status = self.last_proc.wait(timeout=8)
+            diagnostic = self.last_proc.stderr.read().decode(errors="replace")
+            self.assertEqual(status, 0, diagnostic)
 
     def test_static_only_requires_vhosting(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-policy-") as temp:
