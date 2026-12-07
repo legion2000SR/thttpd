@@ -697,6 +697,8 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
                     % THTTPD_HOT_HEADER_SLOTS);
     hot = &headers[slot];
 
+    if ((status != 200 && status != 206) || length < 0)
+        hc->keep_alive = 0;
     hc->status = status;
     hc->bytes_to_send = length;
     if (hc->mime_flag) {
@@ -720,7 +722,9 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         /* Exclude ranges, errors, negotiated encodings and dynamic headers.
          * Checking the exact stat identity prevents reuse across file changes
          * or vhosts. Cache lookup is permitted only after normal access checks. */
-        cacheable = status == 200 && !partial_content &&
+        /* Cached headers contain their own Connection value.  Preserve
+         * the fast close-only cache and format persistent headers afresh. */
+        cacheable = !hc->keep_alive && status == 200 && !partial_content &&
             hc->method == METHOD_GET && hc->responselen == 0 &&
             S_ISREG(hc->sb.st_mode) && length == hc->sb.st_size &&
             encodings[0] == '\0' && extraheads[0] == '\0' &&
@@ -745,9 +749,10 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         (void) my_snprintf(fixed_type, sizeof(fixed_type), type,
                 hc->hs->charset);
         (void) my_snprintf(buf, sizeof(buf),
-                "%.20s %d %s\015\012Server: %s\015\012Content-Type: %s\015\012Date: %s\015\012Last-Modified: %s\015\012Accept-Ranges: bytes\015\012Connection: close\015\012",
+                "%.20s %d %s\015\012Server: %s\015\012Content-Type: %s\015\012Date: %s\015\012Last-Modified: %s\015\012Accept-Ranges: bytes\015\012Connection: %s\015\012",
                 hc->protocol, status, title, EXPOSED_SERVER_SOFTWARE,
-                fixed_type, nowbuf, modbuf);
+                fixed_type, nowbuf, modbuf,
+                hc->keep_alive ? "keep-alive" : "close");
         add_response(hc, buf);
         /* Safe response defaults: prevent MIME sniffing and avoid leaking
          * full referrer URLs across origins.  No HSTS is sent because this
@@ -1053,6 +1058,8 @@ void httpd_send_err(httpd_conn* hc, int status, char* title, char* extraheads,
     char filename[1024], relative[512];
     const char* configured;
     int n;
+    /* Custom and generated error entities are not length-delimited. */
+    hc->keep_alive = 0;
     if (custom_errors_enabled && status >= 400 && status < 600) {
         configured = custom_error_paths[status];
         if (*configured) {
@@ -1959,6 +1966,63 @@ expand_symlinks(char* path, char** restP, int no_symlink_check, int tildemapped)
     return checked;
 }
 
+/* Reset only request-scoped fields.  The accepted socket, peer identity,
+ * privilege boundary, and reusable allocations belong to the connection. */
+void httpd_reset_request(httpd_conn* hc) {
+    hc->forwarded_ip_valid = 0;
+    hc->forwarded_header_seen = 0;
+    hc->forwarded_ip[0] = '\0';
+    hc->read_idx = 0;
+    hc->checked_idx = 0;
+    hc->checked_state = CHST_FIRSTWORD;
+    hc->method = METHOD_UNKNOWN;
+    hc->status = 0;
+    hc->bytes_to_send = 0;
+    hc->bytes_sent = 0;
+    hc->encodedurl = "";
+    hc->decodedurl[0] = '\0';
+    hc->protocol = "UNKNOWN";
+    hc->origfilename[0] = '\0';
+    hc->expnfilename[0] = '\0';
+    hc->encodings[0] = '\0';
+    hc->pathinfo[0] = '\0';
+    hc->query[0] = '\0';
+    hc->referrer = "";
+    hc->useragent = "";
+    hc->accept[0] = '\0';
+    hc->accepte[0] = '\0';
+    hc->acceptl = "";
+    hc->cookie = "";
+    hc->contenttype = "";
+    hc->reqhost[0] = '\0';
+    hc->hdrhost = "";
+    hc->hostdir[0] = '\0';
+    hc->authorization = "";
+    hc->remoteuser[0] = '\0';
+    hc->response[0] = '\0';
+#ifdef TILDE_MAP_2
+    hc->altdir[0] = '\0';
+#endif /* TILDE_MAP_2 */
+    hc->responselen = 0;
+    hc->if_modified_since = (time_t) - 1;
+    hc->if_none_match = (char*) 0;
+    hc->range_if = (time_t) - 1;
+    hc->contentlength = -1;
+    hc->type = "";
+    hc->hostname = (char*) 0;
+    hc->mime_flag = 1;
+    hc->one_one = 0;
+    hc->got_range = 0;
+    hc->tildemapped = 0;
+    hc->first_byte_index = 0;
+    hc->last_byte_index = -1;
+    hc->keep_alive = 0;
+    hc->should_linger = 0;
+    hc->file_address = (char*) 0;
+    hc->sendfile_fd = -1;
+    hc->sendfile_fd_borrowed = 0;
+}
+
 int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     httpd_sockaddr sa;
     socklen_t sz;
@@ -2052,59 +2116,27 @@ int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
     hc->hs = hs;
     (void) memset(&hc->client_addr, 0, sizeof(hc->client_addr));
     (void) memmove(&hc->client_addr, &sa, sockaddr_len(&sa));
-    hc->forwarded_ip_valid = 0;
-    hc->forwarded_header_seen = 0;
-    hc->forwarded_ip[0] = '\0';
-    hc->read_idx = 0;
-    hc->checked_idx = 0;
-    hc->checked_state = CHST_FIRSTWORD;
-    hc->method = METHOD_UNKNOWN;
-    hc->status = 0;
-    hc->bytes_to_send = 0;
-    hc->bytes_sent = 0;
-    hc->encodedurl = "";
-    hc->decodedurl[0] = '\0';
-    hc->protocol = "UNKNOWN";
-    hc->origfilename[0] = '\0';
-    hc->expnfilename[0] = '\0';
-    hc->encodings[0] = '\0';
-    hc->pathinfo[0] = '\0';
-    hc->query[0] = '\0';
-    hc->referrer = "";
-    hc->useragent = "";
-    hc->accept[0] = '\0';
-    hc->accepte[0] = '\0';
-    hc->acceptl = "";
-    hc->cookie = "";
-    hc->contenttype = "";
-    hc->reqhost[0] = '\0';
-    hc->hdrhost = "";
-    hc->hostdir[0] = '\0';
-    hc->authorization = "";
-    hc->remoteuser[0] = '\0';
-    hc->response[0] = '\0';
-#ifdef TILDE_MAP_2
-    hc->altdir[0] = '\0';
-#endif /* TILDE_MAP_2 */
-    hc->responselen = 0;
-    hc->if_modified_since = (time_t) - 1;
-    hc->if_none_match = (char*) 0;
-    hc->range_if = (time_t) - 1;
-    hc->contentlength = -1;
-    hc->type = "";
-    hc->hostname = (char*) 0;
-    hc->mime_flag = 1;
-    hc->one_one = 0;
-    hc->got_range = 0;
-    hc->tildemapped = 0;
-    hc->first_byte_index = 0;
-    hc->last_byte_index = -1;
-    hc->keep_alive = 0;
-    hc->should_linger = 0;
-    hc->file_address = (char*) 0;
-    hc->sendfile_fd = -1;
-    hc->sendfile_fd_borrowed = 0;
+    httpd_reset_request(hc);
     return GC_OK;
+}
+
+/* Match comma-separated Connection tokens, not arbitrary substrings.
+ * In particular, Connection: close wins over any keep-alive token. */
+static int httpd_connection_token(const char* value, const char* token) {
+    size_t token_len = strlen(token);
+    const char* p = value;
+    while (*p) {
+        const char* start;
+        size_t len;
+        while (*p == ',' || *p == ' ' || *p == '\t') ++p;
+        start = p;
+        while (*p && *p != ',') ++p;
+        len = (size_t)(p - start);
+        while (len && (start[len - 1] == ' ' || start[len - 1] == '\t')) --len;
+        if (len == token_len && strncasecmp(start, token, len) == 0)
+            return 1;
+    }
+    return 0;
 }
 
 int httpd_parse_request(httpd_conn* hc) {
@@ -2165,6 +2197,8 @@ int httpd_parse_request(httpd_conn* hc) {
     }
     hc->one_one = strcmp(protocol, "HTTP/1.1") == 0;
     hc->protocol = protocol;
+    /* Persistent connections are the HTTP/1.1 default; HTTP/1.0 closes. */
+    hc->keep_alive = hc->one_one;
 
     /* Check for HTTP/1.1 absolute URL. */
     if (strncasecmp(url, "http://", 7) == 0) {
@@ -2449,8 +2483,8 @@ int httpd_parse_request(httpd_conn* hc) {
             } else if (strncasecmp(buf, "Connection:", 11) == 0) {
                 cp = &buf[11];
                 cp += strspn(cp, " \t");
-                if (strcasecmp(cp, "keep-alive") == 0)
-                    hc->keep_alive = 1;
+                if (httpd_connection_token(cp, "close"))
+                    hc->keep_alive = 0;
             }
 #ifdef LOG_UNKNOWN_HEADERS
             else if ( strncasecmp( buf, "Accept-Charset:", 15 ) == 0 ||
@@ -2489,6 +2523,15 @@ int httpd_parse_request(httpd_conn* hc) {
         }
     }
 
+    /* This first implementation safely supports sequential, bodyless
+     * GET/HEAD reuse. A pipelined request already present in this read
+     * receives an explicitly closing response rather than being lost or
+     * mistaken for request-body bytes. CGI/POST and bodies are not reused. */
+    if ((hc->method != METHOD_GET && hc->method != METHOD_HEAD) ||
+        (hc->contentlength != (size_t)-1 && hc->contentlength != 0) ||
+        hc->checked_idx < hc->read_idx)
+        hc->keep_alive = 0;
+
     if (hc->one_one) {
         /* Check that HTTP/1.1 requests specify a host, as required. */
         if (!saw_host || hc->hdrhost[0] == '\0') {
@@ -2508,14 +2551,6 @@ int httpd_parse_request(httpd_conn* hc) {
             return -1;
         }
 
-        /* If the client wants to do keep-alives, it might also be doing
-         ** pipelining.  There's no way for us to tell.  Since we don't
-         ** implement keep-alives yet, if we close such a connection there
-         ** might be unread pipelined requests waiting.  So, we have to
-         ** do a lingering close.
-         */
-        if (hc->keep_alive)
-            hc->should_linger = 1;
     }
 
     /* Ok, the request has been parsed.  Now we resolve stuff that
@@ -2674,8 +2709,9 @@ static void de_dotdot(char* file) {
     }
 }
 
-void httpd_close_conn(httpd_conn* hc, struct timeval* nowP) {
-    make_log_entry(hc, nowP);
+void httpd_finish_request(httpd_conn* hc, struct timeval* nowP) {
+    if (hc->status != 0)
+        make_log_entry(hc, nowP);
     if (hc->sendfile_fd >= 0) {
         /* Cached descriptors are owned by the pinned mmap entry. */
         if (!hc->sendfile_fd_borrowed)
@@ -2688,6 +2724,10 @@ void httpd_close_conn(httpd_conn* hc, struct timeval* nowP) {
         mmc_unmap(hc->file_address, &(hc->sb), nowP);
         hc->file_address = (char*) 0;
     }
+}
+
+void httpd_close_conn(httpd_conn* hc, struct timeval* nowP) {
+    httpd_finish_request(hc, nowP);
     if (hc->conn_fd >= 0) {
         (void) close(hc->conn_fd);
         hc->conn_fd = -1;
