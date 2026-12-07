@@ -2,6 +2,27 @@
 
 A lightweight HTTP server based on thttpd 2.26, with IPv4/IPv6, prefork workers, CGI, experimental PHP-FPM support and an optional OpenSSL frontend. See `COPYING` for licensing, `AUTHORS` for credits and `ChangeLog` for development history.
 
+
+## December 2026 improvements
+
+The performance and safety changes from [PR #38](https://github.com/legion2000SR/thttpd/pull/38), [#40](https://github.com/legion2000SR/thttpd/pull/40), [#42](https://github.com/legion2000SR/thttpd/pull/42), [#43](https://github.com/legion2000SR/thttpd/pull/43) and [#44](https://github.com/legion2000SR/thttpd/pull/44) are merged into `master` as of 7 December 2026.
+
+- **Linux connection setup:** use `accept4()` when supported, inherit `TCP_NODELAY` from IPv4/IPv6 listeners, and preserve `TCP_CORK`-based coalescing for eligible large `sendfile()` responses. Non-Linux and socket-option failure paths retain their fallbacks.
+- **Event-loop hardening:** epoll processes up to 1,024 ready events per batch by default, rather than allocating an event buffer for every permitted descriptor. Generation-tagged events prevent stale readiness from being delivered to a different connection after descriptor reuse.
+- **Static files:** the Linux mmap/`sendfile()` crossover defaults to 256 KiB. A bounded, process-local **16-entry** cache reuses eligible response headers for different static assets after normal per-request checks; it does not cache bodies or bypass file identity, path or authorization validation.
+- **Validation:** GCC, Clang, ASan/UBSan, HTTP regression and dedicated epoll descriptor-reuse tests passed on the merged master ([Actions run](https://github.com/legion2000SR/thttpd/actions/runs/47806756568)). Rejected performance experiments are not part of this release.
+
+These defaults can be changed **at compile time**, not in `thttpd.conf`:
+
+| Compile-time macro | Default | Purpose |
+| --- | --- | --- |
+| `THTTPD_INHERIT_NODELAY` | 1 on Linux; 0 elsewhere | Inherit `TCP_NODELAY` from listening sockets |
+| `THTTPD_EPOLL_MAX_EVENTS` | 1024 | Upper limit on events returned per epoll batch |
+| `THTTPD_HOT_HEADER_SLOTS` | 16 | Number of process-local static-header cache slots (1–256) |
+| `THTTPD_SENDFILE_THRESHOLD` | 256 KiB | File size at which the Linux sendfile path is eligible |
+
+For example, `CPPFLAGS='-DTHTTPD_HOT_HEADER_SLOTS=1 -DTHTTPD_EPOLL_MAX_EVENTS=2048' ./configure && make -j2` builds with a one-entry header cache and a larger epoll event batch. Rebuild and retest when changing these options. The `fd_capacity` runtime setting still controls the separate per-worker descriptor capacity.
+
 ## Build and run
 
 ```sh
@@ -114,11 +135,32 @@ Use trusted certificates and restrict backend access. The frontend does not supp
 
 Behind a separately managed trusted reverse proxy, `proxy_x_forwarded_for=1` enables forwarded client IP logging. Set `proxy_trusted_proxies` to the actual proxy IPs or CIDRs. Authentication, DDoS accounting and CGI `REMOTE_ADDR` continue to use the socket peer.
 
+
+## Performance and reproducible benchmarks
+
+The project includes paired static-file tests, a multi-asset benchmark, an epoll stress test and a Linux syscall profiler. See [tests/PERFORMANCE.md](tests/PERFORMANCE.md) for commands and interpretation.
+
+On a single GitHub-hosted runner, the [three-way comparison](https://github.com/legion2000SR/thttpd/actions/runs/47804472884) tested the PR #42-era thttpd build against Nginx and a **pinned Release build of Lwan**, with one serving worker/thread per server, logging disabled or quieted, HTTP `Connection: close`, file sizes 4 KiB, 64 KiB and 1 MiB, and 30/100/500 connections. thttpd led **both competitors in all nine cases**, with no reported socket errors. The recorded advantages across connection levels were:
+
+| File size | thttpd vs Nginx | thttpd vs Lwan |
+| --- | ---: | ---: |
+| 4 KiB | +73.8% to +87.7% | +91.7% to +98.0% |
+| 64 KiB | +16.7% to +20.9% | +47.6% to +64.2% |
+| 1 MiB | +5.0% to +10.6% | +11.2% to +33.2% |
+
+The later [multi-asset cache comparison](https://github.com/legion2000SR/thttpd/actions/runs/47805164036) was mixed: four of six 4/64 KiB scenarios improved against the previous one-entry cache (roughly −0.93% to +2.20% overall). Small changes on shared CI runners may be measurement noise. The [merged-code nine-case benchmark](https://github.com/legion2000SR/thttpd/actions/runs/47805163943) also favoured thttpd over Nginx, but that run preceded the final merge commit.
+
+**These results are workload-specific, not a claim that thttpd is the world's fastest HTTP server.** They do not measure HTTP keep-alive, TLS, dynamic content, real WordPress, multiprocess scaling, persistent connections or production tail latency. All three servers have different caching and feature sets. Avoid comparing results obtained with different access logging or connection settings.
+
 ## Testing and limitations
 
 ```sh
 python3 tests/test_http_regression.py
 python3 tests/test_ipv6_loopback.py
+python3 tests/test_log_rotation.py
+python3 tests/test_custom_error_pages.py
+python3 tests/test_vhost_config.py
+python3 tests/test_vhost_routing.py
 ```
 
 The HTTP suite covers static responses, security headers, Host validation and conditional caching. These tests are not a comprehensive security or performance audit. Full HTTP keep-alive, HTTP/2, general reverse proxying, graceful configuration reload, ACME, adaptive workers, advanced compression and per-vhost configuration remain outstanding. Test PHP-FPM, TLS, concurrency and platform compatibility before public deployment.
