@@ -60,6 +60,22 @@ jobs:
       - name: Verify clean source distribution
         run: make distcheck
 
+  real-php-fpm:
+    name: Real PHP-FPM WordPress routing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build and PHP-FPM dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential python3 autoconf automake libtool libtool-bin php-fpm php-cli
+      - name: Build daemon
+        run: |
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Live PHP-FPM integration
+        run: python3 tests/test_real_php_fpm.py
+
   sanitizers:
     name: AddressSanitizer and UndefinedBehaviorSanitizer
     runs-on: ubuntu-latest
