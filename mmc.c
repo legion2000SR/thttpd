@@ -320,22 +320,21 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     return m->addr;
 }
 
-/* Duplicate a verified cache descriptor. The caller rechecks fstat() and
- * retains the existing pathname-open fallback if this cache misses. */
+/* Borrow a verified cache descriptor without dup/close per response.
+ * A live mmc_map() reference pins the entry until httpd_close_conn().
+ * sendfile() always receives a non-NULL offset and cannot move the shared
+ * file offset. The caller still rechecks fstat() before each response. */
 #ifdef __linux__
-int mmc_dup_cached_fd(void* addr, struct stat* sbP) {
+int mmc_get_cached_fd(void* addr, struct stat* sbP) {
     Map* m;
     if (sbP == (struct stat*) 0 || addr == (void*) 0)
         return -1;
     m = find_hash(sbP->st_ino, sbP->st_dev,
                   sbP->st_size, sbP->st_ctime);
-    if (m == (Map*) 0 || m->addr != addr || m->backing_fd < 0)
+    if (m == (Map*) 0 || m->addr != addr || m->backing_fd < 0 ||
+        m->refcount <= 0)
         return -1;
-#ifdef F_DUPFD_CLOEXEC
-    return fcntl(m->backing_fd, F_DUPFD_CLOEXEC, 0);
-#else
-    return -1;
-#endif
+    return m->backing_fd;
 }
 #endif
 
