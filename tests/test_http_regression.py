@@ -292,8 +292,10 @@ class HTTPRegression(unittest.TestCase):
         with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             sock.settimeout(5)
+            # This test deliberately reads until EOF; request closing
+            # semantics rather than waiting for the keep-alive idle timer.
             sock.sendall(b'GET /slow-eager.bin HTTP/1.1\r\n'
-                         b'Host: localhost\r\n\r\n')
+                         b'Host: localhost\r\nConnection: close\r\n\r\n')
             time.sleep(0.03)
             response = bytearray()
             while True:

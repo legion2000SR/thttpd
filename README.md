@@ -2,7 +2,43 @@
 
 ## December 2026 improvements
 
-### Adaptive static response fast path (PR #48, unmerged)
+### Native HTTP/1.1 keep-alive (development branch)
+
+HTTP/1.1 static GET and HEAD responses now reuse the accepted nonblocking TCP
+connection by returning to the existing epoll read loop after each complete
+response. A reusable response must be a validated static entity with a known
+Content-Length; CGI, PHP, directory listings, errors, requests with bodies and
+HTTP/1.0 use the existing close path. An already-buffered pipelined request
+causes a `Connection: close` response rather than being silently discarded;
+full HTTP pipelining is not implemented. `Connection: close` always wins when
+present among comma-separated tokens.
+
+Configuration (defaults shown):
+
+```ini
+keepalive=1
+keepalive_timeout=5
+keepalive_max_requests=100
+```
+
+The timeout is in seconds (1–120), polled by the existing five-second idle
+sweep, so an idle connection may close up to five seconds after its nominal
+limit. The request cap is 1–1000; the final response advertises close.
+These settings are read from the central config and participate in full
+native configuration reload. Every reused request is independently parsed,
+validated, authorized and counted by enabled DDoS request-rate protection.
+Static-header caching remains enabled for nonpersistent requests; cached
+close headers are never reused for persistent responses. No keep-alive state
+is carried between clients. The feature can be disabled with `keepalive=0`.
+
+Run `python3 tests/test_keepalive.py` for sequential GET/HEAD reuse, explicit
+close, max-request cutoffs, idle expiry, half-closed sockets, and safe rejection
+of coalesced pipelines and request bodies. The automated GCC, Clang and
+sanitizer CI also runs this suite. These are early tests, not proof of complete
+production protocol compliance.
+
+
+### Adaptive static response fast path (merged PR #48)
 
 On Linux, a solitary nonblocking HTTP connection can speculatively consume
 its request immediately after accept when bytes are available, avoiding a
@@ -187,7 +223,7 @@ Use `./configure --with-openssl` to build the optional TLS frontend (requires Op
 
 ## Configuration
 
-The daemon reads `/etc/thttpd/thttpd.conf`, falling back to `./thttpd.conf`. Use `-C FILE` to select another file. Command-line settings override file settings. Restart to apply changes. Port and protocol are required.
+The daemon reads `/etc/thttpd/thttpd.conf`, falling back to `./thttpd.conf`. Use `-C FILE` to select another file. Command-line settings override file settings. Use `thttpd -s reload` to apply the full configuration. Port and protocol are required.
 
 Example configuration for a root-launched daemon:
 
@@ -211,6 +247,7 @@ Set `vhost=1` to enable virtual hosting or `vhost=0` to disable it. Legacy bare 
 | `host` | Bind address or hostname |
 | `dir`, `data_dir` | Initial root and optional directory after chroot |
 | `workers` | 1–64 event-loop processes; default 1 |
+| `keepalive`, `keepalive_timeout`, `keepalive_max_requests` | HTTP/1.1 static connection reuse (0/1), nominal idle seconds (1–120) and request cap (1–1000) |
 | `fd_capacity` | Per-worker descriptor table capacity, default 8192; range 64–1048576, subject to OS limits |
 | `logfile`, `pidfile` | Optional access log and PID file |
 | `log_rotate_size`, `log_rotate_keep` | Built-in size-based log rotation (MiB; default disabled, 5 backups) |
@@ -314,7 +351,7 @@ python3 tests/test_vhost_config.py
 python3 tests/test_vhost_routing.py
 ```
 
-The HTTP suite covers static responses, security headers, Host validation and conditional caching. These tests are not a comprehensive security or performance audit. Full HTTP keep-alive, HTTP/2, general reverse proxying, graceful configuration reload, ACME, adaptive workers, advanced compression and per-vhost configuration remain outstanding. Test PHP-FPM, TLS, concurrency and platform compatibility before public deployment.
+The HTTP suite covers static responses, security headers, Host validation and conditional caching. These tests are not a comprehensive security or performance audit. Full HTTP pipelining, HTTP/2, general reverse proxying, ACME, adaptive workers, advanced compression and per-vhost configuration remain outstanding. Test PHP-FPM, TLS, concurrency and platform compatibility before public deployment.
 
 ---
 

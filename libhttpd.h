@@ -154,6 +154,7 @@ typedef struct {
     int tildemapped;	/* this connection got tilde-mapped */
     off_t first_byte_index, last_byte_index;
     int keep_alive;
+    int keepalive_static_response; /* safe, explicitly length-delimited static entity */
     int should_linger;
     struct stat sb;
     int conn_fd;
@@ -207,6 +208,8 @@ int httpd_set_vhost_default(const char* directory);
 
 /* Optional newline-delimited JSON access records (default: combined). */
 void httpd_set_structured_logs(int enabled);
+/* Disable HTTP/1.1 connection reuse for the current worker generation. */
+void httpd_set_keepalive_enabled(int enabled);
 /* Enable kernel-controlled same-UID rolling listener handoff. */
 void httpd_set_reuse_port(int enabled);
 
@@ -271,6 +274,10 @@ void httpd_write_response( httpd_conn* hc );
 ** parent process - the connection will stay open in the child.
 ** If you don't have a current timeval handy just pass in 0.
 */
+/* Complete and log one response while preserving the client socket. */
+void httpd_finish_request( httpd_conn* hc, struct timeval* nowP );
+/* Restore clean per-request parser/response state on a reused socket. */
+void httpd_reset_request( httpd_conn* hc );
 void httpd_close_conn( httpd_conn* hc, struct timeval* nowP );
 
 /* Call this to de-initialize a connection struct and *really* free the

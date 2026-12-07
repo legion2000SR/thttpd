@@ -5,6 +5,15 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-07  Experimental native HTTP/1.1 keep-alive
+  - Reuse nonblocking static GET/HEAD connections with independent request
+    parsing, logging, throttle cleanup and per-IP request-rate accounting.
+  - Implement bounded idle timeout, per-connection request cap, and a
+    keepalive on/off switch in central configuration.
+  - Keep generated, CGI/PHP, error, body-bearing and coalesced pipelined
+    requests on explicitly closing responses. Full pipelining is not yet supported.
+  - Add real-socket and sanitizer CI checks. No release/merge claim until green.
+
 2026-12-07  Adaptive 64 KiB response performance (development PR #48)
   - On Linux, attempt nonblocking first-request processing after accept
     only for the first connection in a batch and a solitary active socket.
