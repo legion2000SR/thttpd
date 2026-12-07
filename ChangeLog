@@ -14,7 +14,8 @@ changes remain in their own section.
     retained as urgent shutdown signals.
   - Add vhost_static_only policies to deny POST/CGI/PHP and reject policies
     that would be silently ignored by a disabled virtual-host configuration.
-  - Guard empty path expansion and invalid vhost directory arguments.
+  - Guard empty path expansion and invalid vhost directory arguments;
+    refuse missing or symlinked named-vhost document roots at startup.
   - Add black-box regression tests and keep SIGHUP's existing log-reopen
     semantics. Full transactional live config reload remains outstanding.
 
