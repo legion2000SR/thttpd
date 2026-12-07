@@ -2463,6 +2463,19 @@ static int handle_newconnect(struct timeval* tvP, int listen_fd) {
         admin_metrics_accepted(worker_slot);
         if (num_connects > stats_simultaneous)
             stats_simultaneous = num_connects;
+
+#if defined(__linux__)
+        /* When exactly one nonblocking socket is active, the request may
+         * already be waiting in the receive queue. Try parsing it now to
+         * save another epoll wakeup. EAGAIN is harmless: the fd is already
+         * registered for level-triggered readability. Cap speculation at
+         * one socket per accept batch to preserve fairness under load.
+         * Account for the connection before reading because a complete
+         * response may synchronously close and release its connection. */
+        if (accepted == 1 && num_connects == 1 &&
+            c->hc->accepted_nonblocking)
+            handle_read(c, tvP);
+#endif
     }
 }
 
