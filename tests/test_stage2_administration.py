@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import pwd
+import signal
 import socket
 import subprocess
 import tempfile
@@ -53,6 +54,7 @@ class Stage2Administration(unittest.TestCase):
             proc.terminate()
             self.fail("Server startup timeout")
         self.addCleanup(self.stop_server, proc)
+        self.last_proc = proc
         return port
 
     @staticmethod
@@ -141,6 +143,18 @@ class Stage2Administration(unittest.TestCase):
                     request = f"{method} {path} HTTP/1.1\r\nHost: secure.test\r\n\r\n".encode()
                     response = self.request(port, request)
                     self.assertIn(str(expected).encode(), response.split(b"\r\n", 1)[0])
+
+    def test_graceful_multiworker_sigusr1(self):
+        with tempfile.TemporaryDirectory(prefix="thttpd-stage2-drain-") as temp:
+            root = pathlib.Path(temp)
+            root.chmod(0o755)
+            (root / "index.html").write_text("DRAIN_OK\n")
+            (root / "index.html").chmod(0o644)
+            port = self.start_server(root, extra="workers=2\n")
+            response = self.request(port, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            self.assertIn(b"DRAIN_OK", response)
+            os.kill(self.last_proc.pid, signal.SIGUSR1)
+            self.assertEqual(self.last_proc.wait(timeout=8), 0)
 
     def test_invalid_stats_format_rejected(self):
         with tempfile.TemporaryDirectory(prefix="thttpd-stage2-stats-") as temp:
