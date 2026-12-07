@@ -66,6 +66,7 @@
 #include <signal.h>
 
 #include "admin_metrics.h"
+#include "native_reload.h"
 #include "fdwatch.h"
 #include "libhttpd.h"
 #include "mmc.h"
@@ -374,6 +375,8 @@ off_t stats_bytes;
 int stats_simultaneous;
 
 static volatile sig_atomic_t got_usr2, supervisor_stats;
+static volatile sig_atomic_t supervisor_hup;
+static void supervisor_handle_hup(int sig) { (void)sig; supervisor_hup = 1; }
 static int structured_stats = 0;
 static int reuse_port_enabled = 0;
 static char* metrics_socket;
@@ -756,6 +759,13 @@ int main(int argc, char** argv) {
                loaded_config ? loaded_config : "(command line)", (unsigned)port,
                listen_protocol == 4 ? "ipv4" : listen_protocol == 6 ? "ipv6" : "both", worker_count, do_chroot, user);
         return 0;
+    }
+
+    /* Pin the configuration directory and baseline before chroot and
+     * privilege drop so native reload can read atomically replaced files. */
+    if (native_reload_init(loaded_config) < 0) {
+        perror("native reload configuration snapshot");
+        exit(1);
     }
 
     /* Read zone info now, in case we chroot(). */
@@ -1214,6 +1224,7 @@ int main(int argc, char** argv) {
             int graceful_notified = 0;
             time_t restart_window = time(NULL);
             unsigned int restarts = 0;
+            signal(SIGHUP, supervisor_handle_hup);
             signal(SIGTERM, supervisor_signal);
             signal(SIGINT, supervisor_signal);
             signal(SIGUSR1, supervisor_signal);
@@ -1224,6 +1235,20 @@ int main(int argc, char** argv) {
             while (alive > 0) {
                 pid_t done;
                 if (supervisor_stop && !shutting_down) shutting_down = 1;
+                if (supervisor_hup) {
+                    int new_access = structured_access_logs;
+                    int new_stats = structured_stats;
+                    supervisor_hup = 0;
+                    if (native_reload_apply(&new_access, &new_stats) < 0) {
+                        syslog(LOG_ERR, "SIGHUP: configuration changed outside live-safe log/stats settings; keeping existing workers");
+                    } else {
+                        structured_access_logs = new_access;
+                        structured_stats = new_stats;
+                        for (i = 0; i < worker_count; ++i)
+                            if (children[i] > 0) (void)kill(children[i], SIGHUP);
+                        syslog(LOG_NOTICE, "SIGHUP: applied log_format/stats_format and reopened worker logs");
+                    }
+                }
                 if (metrics_fd >= 0)
                     admin_metrics_serve(metrics_fd, (unsigned)worker_count, getpid());
                 if (supervisor_stats) {
@@ -1363,8 +1388,18 @@ worker_event_loop: ;
         }
         /* Do we need to re-open the log file? */
         if (got_hup) {
-            re_open_logfile();
+            int new_access = structured_access_logs;
+            int new_stats = structured_stats;
             got_hup = 0;
+            if (native_reload_apply(&new_access, &new_stats) < 0) {
+                syslog(LOG_ERR, "SIGHUP: rejecting non-live-safe configuration change");
+            } else {
+                structured_access_logs = new_access;
+                structured_stats = new_stats;
+                httpd_set_structured_logs(structured_access_logs);
+                syslog(LOG_NOTICE, "SIGHUP: applied native log_format/stats_format reload");
+            }
+            re_open_logfile();
         }
         if ( hs != (httpd_server*) 0 ) {
             if (hs->listen4_fd != -1)
