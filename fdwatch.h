@@ -69,6 +69,9 @@ int fdwatch_change_fd( int fd, void* client_data, int rw );
 /* Delete a descriptor from the watch list. */
 void fdwatch_del_fd( int fd );
 
+/* Final-close fast path: only call when no other process owns the fd. */
+void fdwatch_retire_closing_fd( int fd );
+
 /* Do the watch.  Return value is the number of descriptors that are ready,
 ** or 0 if the timeout expired, or -1 on errors.  A timeout of INFTIM means
 ** wait indefinitely.
