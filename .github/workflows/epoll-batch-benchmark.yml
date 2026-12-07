@@ -1,0 +1,45 @@
+name: Benchmark bounded epoll vs original ready queue
+
+on:
+  push:
+    paths:
+      - 'fdwatch.c'
+      - 'tests/test_fdwatch_epoll.c'
+      - '.github/workflows/epoll-batch-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Build candidate and PR40 exact baseline
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          bash ./configure
+          make -j2
+          git worktree add /tmp/thttpd-pr40-epoll-baseline c2e32c561ba9af70748ee4dd90650bab7af0bf3d
+          (cd /tmp/thttpd-pr40-epoll-baseline && autoreconf -fiv && bash ./configure && make -j2)
+      - name: Run bounded-event and stale-fd test
+        run: |
+          gcc -O2 -I. tests/test_fdwatch_epoll.c fdwatch.c -o /tmp/test_fdwatch_epoll
+          /tmp/test_fdwatch_epoll
+      - name: Compare 4 KiB, 64 KiB and 1 MiB against PR40 and nginx
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-pr40-epoll-baseline/thttpd --duration 3 --rounds 2 --concurrency 30 100 500 --payload-size 4096 65536 1048576 | tee epoll-batch-benchmark.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bounded-epoll-comparison
+          path: epoll-batch-benchmark.txt
+          if-no-files-found: warn
