@@ -87,6 +87,7 @@ static size_t title_capacity;
  * ./thttpd have room for a complete listener title.  The padding is removed
  * from argc before normal option parsing and never exposed to the server. */
 static int thttpd_title_had_padding;
+static int thttpd_title_initialized;
 static void
 thttpd_title_reserve(int *argc, char ***argv)
 {
@@ -155,6 +156,7 @@ thttpd_title_init(int argc, char **argv)
         if (!env_copy[i]) { title_capacity = 0; return; }
     }
     environ = env_copy;
+    thttpd_title_initialized = 1;
 #else
     (void)argc; (void)argv;
 #endif
