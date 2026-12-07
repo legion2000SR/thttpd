@@ -2,7 +2,29 @@
 
 ## December 2026 improvements
 
-## Stage 2 administration features (in development)
+### Adaptive static response fast path (PR #48, unmerged)
+
+On Linux, a solitary nonblocking HTTP connection can speculatively consume
+its request immediately after accept when bytes are available, avoiding a
+separate epoll wakeup. If the request is incomplete or no bytes are ready,
+ordinary level-triggered read notifications continue handling it safely.
+Only the first socket in an accept batch is eligible, preserving fairness.
+
+For complete, unthrottled **64 KiB** mmap-backed responses, thttpd also
+attempts an immediate `writev()` when only one connection is active;
+multiple active connections use the regular event-loop send path. Other
+response sizes, ranges, throttling policies and sendfile transfers retain
+their existing handling. The optimisations do not bypass any request,
+filesystem or security validation.
+
+The `Paired adaptive 64 KiB fastpath A/B` GitHub Actions workflow compares
+the current branch against the pre-optimisation code and Nginx on the same
+runner with repeated 1–100 connection tests. Its published benchmark values
+are indicative and vary with runner conditions. Use
+`python3 tests/test_http_regression.py` to verify complete, partial,
+slow-reader and fragmented-request behaviour.
+
+## Stage 2 administration features (merged PR #47)
 
 ### Private aggregate metrics
 
