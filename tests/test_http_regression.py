@@ -171,6 +171,61 @@ class HTTPRegression(unittest.TestCase):
                               head.split(b'\r\n', 1)[0])
                 self.assertEqual(body, expected)
 
+    def test_parallel_eager_mapped_file_responses(self):
+        """Concurrent full and ranged reads must remain byte-exact."""
+        tasks = []
+        for size in (4096, 65536, 131072):
+            data = bytes(range(256)) * (size // 256)
+            target = self.root / f'eager-{size}.bin'
+            target.write_bytes(data)
+            target.chmod(0o644)
+            for n in range(12):
+                start = 37
+                end = min(size - 1, 8191)
+                partial = (n % 3 == 0)
+                extra = (f'Range: bytes={start}-{end}\\r\\n'.encode()
+                         if partial else b'')
+                request = (f'GET /eager-{size}.bin HTTP/1.1\\r\\n'
+                           'Host: localhost\\r\\n'.encode() + extra + b'\\r\\n')
+                tasks.append((request, data[start:end + 1] if partial else data,
+                              partial))
+
+        def fetch(task):
+            request, expected, partial = task
+            head, marker, body = self.request(request).partition(b'\\r\\n\\r\\n')
+            return head, marker, body, expected, partial
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            for head, marker, body, expected, partial in pool.map(fetch, tasks):
+                self.assertTrue(marker)
+                self.assertIn(b'206' if partial else b'200',
+                              head.split(b'\\r\\n', 1)[0])
+                self.assertEqual(body, expected)
+
+    def test_slow_reader_eager_mapped_file(self):
+        """A small receive window must not strand a partial eager write."""
+        size = 131072
+        data = bytes(range(256)) * (size // 256)
+        target = self.root / 'slow-eager.bin'
+        target.write_bytes(data)
+        target.chmod(0o644)
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            sock.settimeout(5)
+            sock.sendall(b'GET /slow-eager.bin HTTP/1.1\\r\\n'
+                         b'Host: localhost\\r\\n\\r\\n')
+            time.sleep(0.03)
+            response = bytearray()
+            while True:
+                chunk = sock.recv(16384)
+                if not chunk:
+                    break
+                response.extend(chunk)
+        head, marker, body = bytes(response).partition(b'\\r\\n\\r\\n')
+        self.assertTrue(marker)
+        self.assertIn(b'200', head.split(b'\\r\\n', 1)[0])
+        self.assertEqual(body, data)
+
     def test_large_cached_file_replacement(self):
         """Hot sendfile descriptors must not serve a replaced pathname."""
         path = self.root / 'cache-replace.bin'

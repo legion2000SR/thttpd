@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - '.github/workflows/medium-large-benchmark.yml'
+      - 'thttpd.c'
+      - 'tests/test_http_regression.py'
   workflow_dispatch:
 
 permissions:
