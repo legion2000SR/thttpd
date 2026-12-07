@@ -50,7 +50,7 @@ To reproduce it after `./configure`:
 ```sh
 clang -O1 -g -I. -fvisibility=hidden -ffunction-sections -fdata-sections \\
   -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined \\
-  tests/fuzz_http_framing.c libhttpd.c \\
+  tests/fuzz_http_framing.c http_framing.c \\
   -Wl,--gc-sections -o /tmp/thttpd_fuzz_framing
 /tmp/thttpd_fuzz_framing -runs=4000 -max_len=16384
 python3 tests/test_stage1_config.py
