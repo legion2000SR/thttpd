@@ -365,6 +365,9 @@ long stats_connections;
 off_t stats_bytes;
 int stats_simultaneous;
 
+static volatile sig_atomic_t got_usr2, supervisor_stats;
+static int structured_stats = 0;
+static void supervisor_usr2(int sig) { (void)sig; supervisor_stats = 1; }
 static volatile int got_hup, got_usr1, watchdog_flag;
 
 /* Forwards. */
@@ -507,7 +510,8 @@ static void handle_usr2(int sig) {
     (void) signal(SIGUSR2, handle_usr2);
 #endif /* ! HAVE_SIGSET */
 
-    logstats((struct timeval*) 0);
+    /* Syslog, time and floating point are not signal-safe. */
+    got_usr2 = 1;
 
     /* Restore previous errno. */
     errno = oerrno;
@@ -1054,6 +1058,7 @@ int main(int argc, char** argv) {
 #endif /* HAVE_SIGSET */
     got_hup = 0;
     got_usr1 = 0;
+    got_usr2 = 0;
     watchdog_flag = 0;
     (void) alarm(OCCASIONAL_TIME * 3);
 
@@ -1187,10 +1192,16 @@ int main(int argc, char** argv) {
             signal(SIGUSR1, supervisor_signal);
             signal(SIGCHLD, SIG_DFL);
             signal(SIGALRM, SIG_IGN);
+            signal(SIGUSR2, supervisor_usr2);
             /* Supervisor retains listeners for crash-restarted workers. */
             while (alive > 0) {
                 pid_t done;
                 if (supervisor_stop && !shutting_down) shutting_down = 1;
+                if (supervisor_stats) {
+                    supervisor_stats = 0;
+                    for (i = 0; i < worker_count; ++i)
+                        if (children[i] > 0) (void)kill(children[i], SIGUSR2);
+                }
                 if (shutting_down) {
                     for (i = 0; i < worker_count; ++i)
                         if (children[i] > 0) kill(children[i], SIGTERM);
@@ -1230,6 +1241,7 @@ int main(int argc, char** argv) {
                                 signal(SIGCHLD, handle_chld);
                                 signal(SIGALRM, handle_alrm);
                                 signal(SIGUSR1, handle_usr1);
+                                signal(SIGUSR2, handle_usr2);
                                 (void) alarm(OCCASIONAL_TIME * 3);
                                 if (fdwatch_after_fork() < 0) _exit(1);
                                 goto worker_event_loop;
@@ -1292,6 +1304,10 @@ worker_event_loop: ;
     /* Main loop. */
     (void) gettimeofday(&tv, (struct timezone*) 0);
     while ((!terminate) || num_connects > 0) {
+        if (got_usr2) {
+            got_usr2 = 0;
+            logstats((struct timeval*) 0);
+        }
         /* Do we need to re-open the log file? */
         if (got_hup) {
             re_open_logfile();
@@ -1758,6 +1774,15 @@ static void read_config(char* filename) {
             } else if (strcasecmp(name, "host") == 0) {
                 value_required(name, value);
                 hostname = e_strdup(value);
+            } else if (strcasecmp(name, "stats_format") == 0) {
+                value_required(name, value);
+                if (strcasecmp(value, "text") == 0) structured_stats = 0;
+                else if (strcasecmp(value, "json") == 0) structured_stats = 1;
+                else {
+                    fprintf(stderr, "%s:%lu: invalid stats_format '%s' (text|json)\n",
+                            filename, config_line, value);
+                    exit(1);
+                }
             } else if (strcasecmp(name, "log_format") == 0) {
                 value_required(name, value);
                 if (strcasecmp(value, "combined") == 0) structured_access_logs = 0;
@@ -2992,13 +3017,25 @@ static void logstats(struct timeval* nowP) {
 
 /* Generate debugging statistics syslog message. */
 static void thttpd_logstats(long secs) {
-    if (secs > 0)
-        syslog(LOG_NOTICE,
-                "  thttpd - %ld connections (%g/sec), %d max simultaneous,"
-                " %lld bytes (%g/sec), %d httpd_conns allocated",
-                stats_connections, (float) stats_connections / secs,
-                stats_simultaneous, (long long) stats_bytes,
-                (float) stats_bytes / secs, httpd_conn_count);
+    if (secs > 0) {
+        if (structured_stats)
+            syslog(LOG_NOTICE,
+                    "{\"event\":\"thttpd.stats\",\"pid\":%ld,\"interval_seconds\":%ld,"
+                    "\"connections\":%ld,\"connections_per_second\":%.3f,"
+                    "\"peak_simultaneous\":%d,\"bytes\":%lld,"
+                    "\"bytes_per_second\":%.3f,\"connection_structs\":%d}",
+                    (long)getpid(), secs, stats_connections,
+                    (double)stats_connections / secs, stats_simultaneous,
+                    (long long)stats_bytes, (double)stats_bytes / secs,
+                    httpd_conn_count);
+        else
+            syslog(LOG_NOTICE,
+                    "  thttpd - %ld connections (%g/sec), %d max simultaneous,"
+                    " %lld bytes (%g/sec), %d httpd_conns allocated",
+                    stats_connections, (float) stats_connections / secs,
+                    stats_simultaneous, (long long) stats_bytes,
+                    (float) stats_bytes / secs, httpd_conn_count);
+    }
     stats_connections = 0;
     stats_bytes = 0;
     stats_simultaneous = 0;
