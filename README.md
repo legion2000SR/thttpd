@@ -23,6 +23,10 @@ while allowing ordinary static GET/HEAD. The directive may be repeated for
 different hostnames and is intended for use with `vhost=1` and named virtual
 hosts.
 
+**Graceful drain:** Send SIGUSR1 to the supervisor to stop accepting new
+connections and allow workers to finish current requests before shutdown.
+This also works in single-worker mode and does not depend on systemd.
+
 **Reload limitation:** SIGHUP continues to reopen access logs only. A
 transactional live configuration reload (including listener and worker
 reconfiguration with connection draining) is not yet implemented and should
