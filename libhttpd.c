@@ -1552,7 +1552,9 @@ static int httpd_static_only_host(const httpd_conn* hc)
 static int safe_vhost_directory(const char* dir)
 {
     const unsigned char* p = (const unsigned char*)dir;
-    size_t len = strlen(dir);
+    size_t len;
+    if (!dir) return 0;
+    len = strlen(dir);
     if (len == 0 || len > 255 || dir[0] == '.' || dir[0] == '/' ||
         dir[len - 1] == '/' || dir[len - 1] == '.')
         return 0;
@@ -1714,6 +1716,9 @@ expand_symlinks(char* path, char** restP, int no_symlink_check, int tildemapped)
     char* r;
     char* cp1;
     char* cp2;
+
+    if (!path || !*path || !restP)
+        return (char*)0;
 
     if (no_symlink_check) {
         /* If we are chrooted, we can actually skip the symlink-expansion,
@@ -4134,9 +4139,7 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
                 method, path, proto, hc->status, sent, remote_user, referer, agent);
         if (hc->hs->logfp) {
             (void)fprintf(hc->hs->logfp, "%s\n", record);
-#ifdef FLUSH_LOG_EVERY_TIME
             (void)fflush(hc->hs->logfp);
-#endif
         } else
             syslog(LOG_INFO, "%s", record);
         return;
