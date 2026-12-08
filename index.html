@@ -1,14 +1,23 @@
-<HTML>
-<HEAD><TITLE>thttpd is running</TITLE></HEAD>
-<BODY BGCOLOR="#99cc99" TEXT="#000000" LINK="#2020ff" VLINK="#4040cc">
-
-<H3>thttpd is running</H3>
-
-<P>
-Looks like you got it working.  Congrats.
-
-<P>
-Here's a link to the <A HREF="http://www.acme.com/software/thttpd/">thttpd web pages</A>.
-
-</BODY>
-</HTML>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>thttpd is running</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #000; color: #fff; font: 16px/1.6 system-ui, sans-serif; }
+    main { width: min(34rem, calc(100% - 3rem)); }
+    h1 { font-size: clamp(2rem, 6vw, 3rem); line-height: 1.15; }
+    a { color: #fff; text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>thttpd is running</h1>
+    <p>Your web server is up and running.</p>
+    <p>Based on the original <a href="http://www.acme.com/software/thttpd/">thttpd project</a> by Jef Poskanzer.</p>
+  </main>
+</body>
+</html>

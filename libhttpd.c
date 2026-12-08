@@ -899,7 +899,7 @@ static void send_response(httpd_conn* hc, int status, char* title,
     <title>%d %s</title>\n\
   </head>\n\
 \n\
-  <body bgcolor=\"#cc9999\" text=\"#000000\" link=\"#2020ff\" vlink=\"#4040cc\">\n\
+  <body bgcolor=\"#000000\" text=\"#ffffff\" link=\"#ffffff\" vlink=\"#ffffff\">\n\
 \n\
     <h2>%d %s</h2>\n",
             status, title, status, title);
