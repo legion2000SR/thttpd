@@ -1212,6 +1212,14 @@ int main(int argc, char** argv) {
             syslog(LOG_CRIT, "setgid - %m");
             exit(1);
         }
+        /* initgroups() was needed before chroot to resolve the account,
+         * but retaining supplementary groups would grant the HTTP workers
+         * access to files beyond their primary group. Drop them while we
+         * still have the privilege to do so, and fail closed on error. */
+        if (setgroups(0, NULL) < 0) {
+            syslog(LOG_CRIT, "setgroups - %m");
+            exit(1);
+        }
 #ifdef HAVE_SETLOGIN
         /* Set login name. */
         (void) setlogin( user );
