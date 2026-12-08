@@ -1,26 +1,52 @@
-# Example systemd service: adjust paths, user, group, and port to your deployment.
-# Bind to unprivileged port 8080; reverse proxy 80/443 if needed.
+# Hardened example for a static-only thttpd backend behind a TLS reverse proxy.
+# Review paths, service account and socket permissions before enabling.
+# This example does not enable PHP/CGI; dynamic sites need separate policy.
+# REQUIRED in /etc/thttpd/thttpd.conf: chroot=0, user=thttpd,
+# port=8080, php_enabled=0, and a readable dir=/var/www.
+# A non-root service cannot perform chroot(2). Restrict document root writes.
+# Bind backend to loopback or firewall port 8080 from untrusted networks.
+# Install as /etc/systemd/system/thttpd.service after adapting it.
 [Unit]
-Description=thttpd (restricted)
+Description=thttpd (hardened static backend)
 After=network.target
+
 [Service]
 Type=simple
 User=thttpd
 Group=thttpd
-ExecStart=/usr/local/sbin/thttpd -D -p 8080 -d /srv/www -u thttpd
+WorkingDirectory=/var/www
+ExecStartPre=/usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf --check-config
+ExecStart=/usr/local/sbin/thttpd -D -C /etc/thttpd/thttpd.conf
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+# No root or ambient capabilities: use a high port behind a TLS proxy.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 PrivateTmp=yes
+PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
 RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryDenyWriteExecute=yes
+# Ensure no writable paths are available to the web-serving process.
+# If logging, metrics or pidfile require writes, provision a dedicated
+# directory and explicitly allow only that path with ReadWritePaths=.
 MemoryMax=512M
 TasksMax=64
-LimitNOFILE=1024
-# CGI requiring write access needs explicit ReadWritePaths=.
+LimitNOFILE=8192
+TimeoutStopSec=30
+
 [Install]
 WantedBy=multi-user.target
