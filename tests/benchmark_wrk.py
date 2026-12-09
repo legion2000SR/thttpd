@@ -105,12 +105,20 @@ def main():
                     port = free_port()
                     if name in ("thttpd", "baseline"):
                         config = root / "thttpd.conf"
-                        config.write_text(
+                        # Historical baseline builds used by the legacy
+                        # benchmarks predate the keepalive config directive.
+                        # With Connection: close, omit it entirely: disabled
+                        # keep-alive is already the upstream default.
+                        # The HTTP/1.1 keep-alive benchmark explicitly opts
+                        # in, and only compares builds supporting the option.
+                        config_text = (
                             f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
                             f"user=nobody\nchroot=0\nworkers={a.workers}\nphp_enabled=0\n"
-                            f"keepalive={int(a.keepalive)}\n"
                             "ddos_enabled=0\nvhost=0\nlogfile=/dev/null\n"
                         )
+                        if a.keepalive:
+                            config_text += "keepalive=1\n"
+                        config.write_text(config_text)
                         binary = SERVER if name == "thttpd" else pathlib.Path(a.baseline)
                         cmd = [str(binary), "-C", str(config), "-D"]
                     else:
