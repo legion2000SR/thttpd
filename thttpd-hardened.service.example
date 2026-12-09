@@ -38,6 +38,13 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
+# Opt-in syscall sandbox for STATIC-only HTTP. systemd's syscall groups
+# provide a maintained denylist without requiring an in-process seccomp
+# filter that could interfere with fork/exec, PHP-FPM or native reload.
+# This applies to the entire service, including its reload supervisor.
+# Test against your kernel/systemd version before production deployment.
+SystemCallFilter=~@mount @reboot @swap @raw-io @module @debug @obsolete
+SystemCallErrorNumber=EPERM
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 MemoryDenyWriteExecute=yes
 # Ensure no writable paths are available to the web-serving process.
