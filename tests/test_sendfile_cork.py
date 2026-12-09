@@ -55,7 +55,7 @@ def receive(stream, *, method="GET", expected_size=SIZE):
     body = stream.read(length)
     if len(body) != length:
         raise AssertionError(f"short body {len(body)}/{length}")
-    if expected_size == SIZE and hashlib.sha256(body).digest() != DIGEST:
+    if hashlib.sha256(body).digest() != hashlib.sha256(DATA[:expected_size]).digest():
         raise AssertionError("file contents corrupted")
     return headers
 
@@ -67,8 +67,14 @@ class SendfileCorkRegression(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix="thttpd-cork-")
         cls.root = pathlib.Path(cls.temp.name)
         cls.root.chmod(0o755)
-        (cls.root / "payload.bin").write_bytes(DATA)
-        (cls.root / "payload.bin").chmod(0o644)
+        for name, contents in (
+            ("payload.bin", DATA),
+            ("threshold.bin", DATA[:65536]),
+            ("below-threshold.bin", DATA[:65535]),
+        ):
+            path = cls.root / name
+            path.write_bytes(contents)
+            path.chmod(0o644)
         cls.port = free_port()
         config = cls.root / "thttpd.conf"
         config.write_text(
@@ -105,23 +111,39 @@ class SendfileCorkRegression(unittest.TestCase):
         if hasattr(cls, "temp"):
             cls.temp.cleanup()
 
-    def session(self, count):
+    def session(self, count, name="payload.bin", expected_size=SIZE):
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
             conn.settimeout(8)
             with conn.makefile("rb") as stream:
                 for i in range(count):
                     method = "HEAD" if i % 5 == 4 else "GET"
                     closing = i + 1 == count
-                    req = (f"{method} /payload.bin HTTP/1.1\r\n"
+                    req = (f"{method} /{name} HTTP/1.1\r\n"
                            "Host: localhost\r\n"
                            f"Connection: {'close' if closing else 'keep-alive'}\r\n\r\n")
                     conn.sendall(req.encode("ascii"))
-                    headers = receive(stream, method=method)
+                    headers = receive(stream, method=method,
+                                      expected_size=expected_size)
                     wanted = b"close" if closing else b"keep-alive"
                     self.assertEqual(headers[b"connection"], wanted)
 
     def test_large_file_keepalive_and_close(self):
         self.session(8)
+
+    def test_sendfile_threshold_boundary_and_fallback(self):
+        # Compare the exact 64 KiB sendfile candidate with a mapped 64 KiB-1
+        # response. Both must preserve framing across reused connections.
+        self.session(8, "threshold.bin", 65536)
+        self.session(8, "below-threshold.bin", 65535)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+            for name, count in (("threshold.bin", 48),
+                                ("below-threshold.bin", 24)):
+                futures = [pool.submit(self.session, 4, name,
+                                       65536 if name == "threshold.bin" else 65535)
+                           for _ in range(count)]
+                for future in futures:
+                    future.result(timeout=45)
+        self.assertIsNone(self.proc.poll())
 
     def test_parallel_sendfile_body_integrity(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
