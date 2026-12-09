@@ -197,6 +197,65 @@ class KeepAliveRegression(unittest.TestCase):
                                      b"close" if i == 99 else b"keep-alive")
                 self.assertEqual(read.read(1), b"")
 
+    def test_static_header_cache_never_mixes_close_and_keepalive(self):
+        # A cached HTTP/1.1 close response must not be reused on a
+        # persistent connection, or vice versa. Alternate modes on one
+        # file and verify every complete status line and response body.
+        for i in range(12):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+                sock.settimeout(3)
+                with sock.makefile("rb") as read:
+                    close = i % 2 == 0
+                    sock.sendall(self.request_bytes(
+                        "/a.txt", connection="close" if close else None))
+                    status, heads, body = self.receive(read)
+                    self.assertIn(b"200", status)
+                    self.assertEqual(body, b"FIRST_RESPONSE\n")
+                    self.assertEqual(heads[b"connection"],
+                                     b"close" if close else b"keep-alive")
+                    if not close:
+                        # Reuse the same socket after another cache lookup.
+                        sock.sendall(self.request_bytes("/a.txt", "close"))
+                        _, heads, body = self.receive(read)
+                        self.assertEqual(body, b"FIRST_RESPONSE\n")
+                        self.assertEqual(heads[b"connection"], b"close")
+                    self.assertEqual(read.read(1), b"")
+
+    def test_cached_keepalive_headers_follow_same_second_file_change(self):
+        # Change the file on disk without changing its inode. The cache's
+        # per-request stat identity must invalidate old length/ETag even
+        # when Date is still within the same second.
+        path = self.root / "cache-modified.txt"
+        first = b"BEFORE_MODIFICATION"
+        second = b"AFTER_MODIFICATION_WITH_NEW_LENGTH"
+        path.write_bytes(first)
+        path.chmod(0o644)
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+                sock.settimeout(3)
+                with sock.makefile("rb") as read:
+                    sock.sendall(self.request_bytes("/cache-modified.txt"))
+                    status, initial, body = self.receive(read)
+                    self.assertIn(b"200", status)
+                    self.assertEqual(body, first)
+                    self.assertEqual(initial[b"connection"], b"keep-alive")
+                    path.write_bytes(second)
+                    sock.sendall(self.request_bytes("/cache-modified.txt"))
+                    status, updated, body = self.receive(read)
+                    self.assertIn(b"200", status)
+                    self.assertEqual(body, second)
+                    self.assertEqual(updated[b"content-length"],
+                                     str(len(second)).encode())
+                    self.assertNotEqual(initial.get(b"etag"), updated.get(b"etag"))
+                    self.assertEqual(updated[b"connection"], b"keep-alive")
+                    sock.sendall(self.request_bytes("/cache-modified.txt", "close"))
+                    _, closed, body = self.receive(read)
+                    self.assertEqual(body, second)
+                    self.assertEqual(closed[b"connection"], b"close")
+                    self.assertEqual(read.read(1), b"")
+        finally:
+            path.unlink(missing_ok=True)
+
     def test_idle_connection_expires(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=13) as sock:
             sock.settimeout(13)

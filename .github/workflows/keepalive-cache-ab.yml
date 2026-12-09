@@ -1,0 +1,59 @@
+name: Paired keep-alive hot-header cache A/B
+
+on:
+  push:
+    paths:
+      - 'libhttpd.c'
+      - 'tests/test_keepalive.py'
+      - '.github/workflows/keepalive-cache-ab.yml'
+  pull_request:
+    paths:
+      - 'libhttpd.c'
+      - 'tests/test_keepalive.py'
+      - 'tests/benchmark_wrk.py'
+      - '.github/workflows/keepalive-cache-ab.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: [1, 4]
+        mode: [keepalive, close]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install benchmark dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Build unchanged PR61 baseline and header-cache candidate
+        run: |
+          set -euo pipefail
+          baseline="${{ github.event.pull_request.base.sha || '6dee996d0d3612e4d0d0b7a7956d7d750a837ffa' }}"
+          git worktree add /tmp/thttpd-cache-baseline "$baseline"
+          (cd /tmp/thttpd-cache-baseline && autoreconf -fiv && ./configure && make -j2)
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Verify keep-alive framing and cache invalidation
+        run: python3 tests/test_keepalive.py
+      - name: Compare HTTP/1.1 throughput against PR61 and Nginx
+        run: |
+          set -euo pipefail
+          mode_flag=''
+          if [[ "${{ matrix.mode }}" == "keepalive" ]]; then mode_flag="--keepalive"; fi
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-cache-baseline/thttpd \
+            --workers ${{ matrix.workers }} $mode_flag --rounds 3 --duration 3 \
+            --payload-size 4096 16384 --concurrency 30 100 500 | tee cache-ab.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: keepalive-cache-${{ matrix.workers }}-${{ matrix.mode }}
+          path: cache-ab.txt
+          if-no-files-found: warn
