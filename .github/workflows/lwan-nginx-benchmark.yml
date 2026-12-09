@@ -5,6 +5,13 @@ on:
     paths:
       - 'tests/benchmark_three_servers.py'
       - '.github/workflows/lwan-nginx-benchmark.yml'
+  pull_request:
+    paths:
+      - 'libhttpd.c'
+      - 'thttpd.c'
+      - 'tests/test_keepalive.py'
+      - 'tests/benchmark_three_servers.py'
+      - '.github/workflows/lwan-nginx-benchmark.yml'
   workflow_dispatch:
 
 permissions:
