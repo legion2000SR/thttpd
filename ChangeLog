@@ -5,6 +5,14 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-09  64 KiB Linux sendfile threshold experiment (PR #63)
+  - Test extending pinned and fstat-verified sendfile() to 64 KiB
+    regular static files, versus the previous 256 KiB threshold.
+  - Preserve mmap/writev() fallback and the 32 backing-fd cap.
+  - Add exact 64 KiB and 65535-byte integrity/concurrency tests.
+  - Compare to PR #62, Nginx, Apache and pinned Lwan; do not
+    promote until results justify the change.
+
 2026-12-09  HTTP/1.1 persistent header reuse (experimental)
   - Extend the existing stat-validated 200 OK header cache to eligible
     keep-alive responses, keyed by Connection mode; preserve close replies.
