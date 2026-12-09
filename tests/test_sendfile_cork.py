@@ -74,7 +74,7 @@ class SendfileCorkRegression(unittest.TestCase):
         config.write_text(
             f"port={cls.port}\nprotocol=ipv4\nhost=127.0.0.1\n"
             f"dir={cls.root}\nuser=nobody\nchroot=0\n"
-            "workers=2\nkeepalive=1\nphp_enabled=0\n"
+            "workers=4\nkeepalive=1\nphp_enabled=0\n"
             "ddos_enabled=0\nvhost=0\n"
         )
         config.chmod(0o644)
