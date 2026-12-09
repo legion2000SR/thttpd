@@ -2730,9 +2730,25 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     }
 
 #ifdef __linux__
-    /* Headers are still pending here; validate the file now so that
-     * sendfile can take over as soon as the response headers are sent. */
-    if (hc->sendfile_fd == -1 && hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD &&
+    /* Headers are still pending here. For 256 KiB+ keep the existing
+     * validated zero-copy path. Medium files require a more selective
+     * policy: paired A/B results showed that using sendfile() at 64 KiB
+     * regresses a single worker's short connections, while helping
+     * persistent requests and busy prefork workers. Fall back to one
+     * writev() for the low-contention cases instead of paying for a
+     * second syscall and TCP_CORK where copying is cheaper.
+     * File authorisation and stat identity checks remain unchanged. */
+    {
+    int want_sendfile = hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD;
+    if (want_sendfile && hc->sb.st_size < (off_t)(256 * 1024)) {
+        if (worker_count == 1)
+            want_sendfile = hc->keep_alive;
+        else if (worker_count >= 4)
+            want_sendfile = !hc->keep_alive || num_connects >= 16;
+        else
+            want_sendfile = 0;
+    }
+    if (hc->sendfile_fd == -1 && want_sendfile &&
         c->next_byte_index < c->end_byte_index) {
         int fd = mmc_get_cached_fd(hc->file_address, &hc->sb);
         int borrowed = fd >= 0;
@@ -2754,6 +2770,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         } else
             hc->sendfile_fd = -2;
     }
+    } /* medium-file transfer policy */
 #endif
 
     /* Cool, we have a valid connection and a file to send to it. */
@@ -2875,8 +2892,10 @@ send_more:
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else {
 #ifdef __linux__
-        /* Keep the body untouched so the next writable event can sendfile it. */
-        if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD && c->end_byte_index > c->next_byte_index) {
+        /* Only split headers from the body when a verified sendfile fd
+         * is actually selected. For a medium file intentionally using
+         * mmap, preserve the single header+body writev() fast path. */
+        if (hc->sendfile_fd >= 0 && c->end_byte_index > c->next_byte_index) {
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else
 #endif
