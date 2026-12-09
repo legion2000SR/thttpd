@@ -5,6 +5,35 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-09  Hardened static-only systemd deployment (merged PR #56)
+  - Add an opt-in systemd syscall denylist for unnecessary mount, reboot,
+    swap, raw-I/O, kernel-module, debugging and obsolete syscall families.
+  - Restrict namespace creation and hide unrelated processes through
+    RestrictNamespaces=yes and ProtectProc=invisible.
+  - Expand the hardened systemd smoke test to inspect effective sandbox
+    settings, in addition to HTTP startup, GET and shutdown checks.
+  - Document the sandbox scope and limitations in the installation manual.
+    This is service-wide hardening, not OpenSSH-equivalent worker isolation.
+  - Build/regression, HTTP framing fuzzing and WordPress/MariaDB integration
+    workflows passed before merging (merge f915bc08).
+
+2026-12-08  Supplementary-group privilege hardening (merged PR #55)
+  - Clear supplementary groups with setgroups(0, NULL) before relinquishing
+    root privileges, failing startup if this operation fails.
+  - Reduce accidental file access via inherited supplementary memberships.
+    Deployments depending on such memberships may need permission changes.
+  - Preserve the existing chroot, uid/gid drop and Linux no-new-privileges
+    controls. This is not a complete privileged-monitor redesign.
+  - Build/regression, HTTP framing fuzzing and WordPress/MariaDB integration
+    workflows passed before merging (merge 6175a49f).
+
+2026-12-08  Installation and configuration manual (merged PR #54)
+  - Reorganize README into a comprehensive installation, runtime configuration,
+    security, CGI/PHP/WordPress, virtual hosting, reload and troubleshooting
+    reference, while retaining the thttpd 2.26-L2K version.
+  - Clarify current privilege-separation guarantees and distinguish merged
+    security controls from proposed future work (merge 147fd039).
+
 2026-12-07  WordPress and PHP-FPM integration (development PR)
   - Add opt-in WordPress pretty-permalink fallback to current-vhost index.php;
     existing files, scripts and hidden paths retain normal handling.
