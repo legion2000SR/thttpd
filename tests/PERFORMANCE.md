@@ -24,9 +24,10 @@ simultaneous ready events and safe descriptor reuse.
 ## Multiworker listener contention (Linux)
 
 With `workers=2` or more, each worker owns an independent epoll instance but
-shares the inherited listening socket. Linux `EPOLLEXCLUSIVE` can prevent
-multiple worker event loops from waking for the same pending connection.
-When unavailable, the server uses standard `EPOLLIN` registration.
+shares the inherited listening socket. For **four or more workers**, Linux
+`EPOLLEXCLUSIVE` can prevent multiple event loops waking for the same pending
+connection. One or two workers retain the existing listener registration;
+unsupported kernels also fall back to ordinary `EPOLLIN`.
 
 The `Multiworker epoll listener A/B benchmark` workflow compares unchanged
 `master`, the candidate and Nginx with equal 2-worker and 4-worker counts,
