@@ -5,6 +5,14 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-09  Linux prefork EPOLLEXCLUSIVE listener experiment (PR #61)
+  - Register shared listening sockets with EPOLLEXCLUSIVE when the Linux
+    kernel supports it, reducing the accept thundering herd among workers.
+  - Explicitly distinguish listeners from client fds; keep normal epoll
+    client interest transitions and fall back safely on older kernels.
+  - Add paired master-vs-candidate two- and four-worker throughput CI,
+    with matched Nginx worker counts and unchanged request framing.
+
 2026-12-09  TCP_CORK / TCP_NODELAY sendfile optimisation (experimental PR)
   - Avoid per-response TCP_NODELAY toggles where the Linux listener already
     supplies NODELAY and TCP_CORK groups sendfile headers and body.
