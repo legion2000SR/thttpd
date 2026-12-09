@@ -28,6 +28,9 @@
 
 #define MAX_DRAINING_GENERATIONS 8
 #define RELOAD_READY_TIMEOUT_MS 10000
+/* Prevent stalled old generations from exhausting the fixed drain slots.
+ * Allow active requests to finish naturally before enforcing this bound. */
+#define RELOAD_DRAIN_TIMEOUT_SECONDS 120
 
 static volatile sig_atomic_t reload_requested;
 static volatile sig_atomic_t exit_requested;
@@ -275,6 +278,8 @@ int generation_master_start(int argc, char **argv, const char *binary,
 {
     char **args;
     pid_t active, draining[MAX_DRAINING_GENERATIONS] = { 0 };
+    time_t drain_started[MAX_DRAINING_GENERATIONS] = { 0 };
+    int drain_terminated[MAX_DRAINING_GENERATIONS] = { 0 };
     int i, pidfd = -1;
     ino_t pid_inode = 0;
     char current_pidfile[PATH_MAX];
@@ -358,6 +363,8 @@ int generation_master_start(int argc, char **argv, const char *binary,
                             strcpy(current_pidfile, desired);
                         }
                         draining[slot] = active;
+                        drain_started[slot] = time(NULL);
+                        drain_terminated[slot] = 0;
                         active = candidate;
                         (void)kill(active, SIGWINCH); /* Publish metrics name. */
                         (void)kill(draining[slot], SIGUSR1);
@@ -384,7 +391,28 @@ int generation_master_start(int argc, char **argv, const char *binary,
                 active = -1;
             }
             for (i = 0; i < MAX_DRAINING_GENERATIONS; ++i)
-                if (draining[i] == done) draining[i] = 0;
+                if (draining[i] == done) {
+                    draining[i] = 0;
+                    drain_started[i] = 0;
+                    drain_terminated[i] = 0;
+                }
+        }
+        /* A long-lived connection or wedged CGI must not retain the old
+         * worker generation indefinitely. Only the retired generation is
+         * terminated; the newly serving generation is never signalled. */
+        {
+            time_t now = time(NULL);
+            for (i = 0; i < MAX_DRAINING_GENERATIONS; ++i) {
+                if (draining[i] > 0 && !drain_terminated[i] &&
+                    drain_started[i] > 0 && now >= drain_started[i] &&
+                    now - drain_started[i] >= RELOAD_DRAIN_TIMEOUT_SECONDS) {
+                    syslog(LOG_WARNING,
+                           "retired generation %ld exceeded %d-second drain limit; terminating",
+                           (long)draining[i], RELOAD_DRAIN_TIMEOUT_SECONDS);
+                    if (kill(draining[i], SIGTERM) == 0 || errno == ESRCH)
+                        drain_terminated[i] = 1;
+                }
+            }
         }
         (void)nanosleep(&sleep_time, NULL);
     }
