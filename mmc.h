@@ -29,10 +29,12 @@
 #define _MMC_H_
 
 /* Shared policy for Linux static-file sendfile() and backing-FD retention.
- * Override at build time for throughput experiments, e.g. -D...=65536.
- * The default retains the original medium-file writev() behaviour. */
+ * 64 KiB is a test candidate: avoid copying medium-sized hot files through
+ * userspace. The normal mmap/writev fallback remains available when
+ * sendfile() cannot be used or the on-disk identity differs from the
+ * authorised stat data. Override at build time to compare thresholds. */
 #ifndef THTTPD_SENDFILE_THRESHOLD
-#define THTTPD_SENDFILE_THRESHOLD (256 * 1024)
+#define THTTPD_SENDFILE_THRESHOLD (64 * 1024)
 #endif
 
 /* Returns an mmap()ed area for the given file, or (void*) 0 on errors.
