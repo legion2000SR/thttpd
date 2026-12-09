@@ -275,10 +275,12 @@ fdwatch_add_fd( int fd, void* client_data, int rw )
 /* Listener fds are only read; never change their epoll interest with MOD
  * after exclusive registration. Ordinary client fds use fdwatch_add_fd(). */
 void
-fdwatch_add_listener_fd( int fd )
+fdwatch_add_listener_fd( int fd, int exclusive )
 {
 #ifdef HAVE_EPOLL
-    registering_exclusive_listener = 1;
+    registering_exclusive_listener = exclusive;
+#else
+    (void) exclusive;
 #endif
     fdwatch_add_fd( fd, (void*) 0, FDW_READ );
 #ifdef HAVE_EPOLL
