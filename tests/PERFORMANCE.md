@@ -99,3 +99,23 @@ cache warmup, worker counts and logging.
 Use `tests/profile_static_syscalls.py` on Linux when diagnosing file and
 network syscall overhead. It traces the servers and therefore **must not**
 be used as a throughput timing benchmark.
+
+## Persistent-response header cache experiment
+
+The experimental HTTP/1.1 static header-cache branch reuses formatted headers
+only after ordinary per-request path/permission, stat identity, MIME and
+configuration checks. Connection mode is included in its key; changed files,
+partial responses, CGI/PHP and negotiated content bypass the cache as needed.
+
+```sh
+python3 tests/test_keepalive.py
+python3 tests/benchmark_wrk.py --baseline /path/to/pr61/thttpd \\
+  --workers 4 --keepalive --rounds 3 --duration 3 \\
+  --payload-size 4096 16384 --concurrency 30 100 500
+```
+
+The paired cache workflow separately tests keep-alive and Connection: close
+with one and four workers. The four-server comparison also includes pinned
+Lwan; winning one synthetic static workload does not establish the world's
+fastest web server. Compare body integrity, socket errors and memory as well
+as throughput before promoting any optimisation.
