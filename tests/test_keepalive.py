@@ -210,14 +210,14 @@ class KeepAliveRegression(unittest.TestCase):
                         "/a.txt", connection="close" if close else None))
                     status, heads, body = self.receive(read)
                     self.assertIn(b"200", status)
-                    self.assertEqual(body, b"FIRST_RESPONSE\\n")
+                    self.assertEqual(body, b"FIRST_RESPONSE\n")
                     self.assertEqual(heads[b"connection"],
                                      b"close" if close else b"keep-alive")
                     if not close:
                         # Reuse the same socket after another cache lookup.
                         sock.sendall(self.request_bytes("/a.txt", "close"))
                         _, heads, body = self.receive(read)
-                        self.assertEqual(body, b"FIRST_RESPONSE\\n")
+                        self.assertEqual(body, b"FIRST_RESPONSE\n")
                         self.assertEqual(heads[b"connection"], b"close")
                     self.assertEqual(read.read(1), b"")
 
