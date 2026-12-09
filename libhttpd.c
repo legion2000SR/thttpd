@@ -689,6 +689,7 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
         char protocol[24];
         char bytes[2048];
         size_t length;
+        int keep_alive;
         int valid;
     } headers[THTTPD_HOT_HEADER_SLOTS];
     struct header_cache_entry* hot;
@@ -722,10 +723,11 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
             mod = now;
         /* Exclude ranges, errors, negotiated encodings and dynamic headers.
          * Checking the exact stat identity prevents reuse across file changes
-         * or vhosts. Cache lookup is permitted only after normal access checks. */
-        /* Cached headers contain their own Connection value.  Preserve
-         * the fast close-only cache and format persistent headers afresh. */
-        cacheable = !hc->keep_alive && status == 200 && !partial_content &&
+         * or vhosts. Cache lookup is permitted only after normal access checks.
+         * Cache either Connection: close or keep-alive; the mode is an explicit
+         * cache key so a prior close response can never be reused on a
+         * persistent socket (or vice versa). */
+        cacheable = status == 200 && !partial_content &&
             hc->method == METHOD_GET && hc->responselen == 0 &&
             S_ISREG(hc->sb.st_mode) && length == hc->sb.st_size &&
             encodings[0] == '\0' && extraheads[0] == '\0' &&
@@ -734,6 +736,7 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
             strlen(hc->hs->charset) < sizeof(hot->charset) &&
             strlen(hc->protocol) < sizeof(hot->protocol);
         if (cacheable && hot->valid && hot->date == now &&
+            hot->keep_alive == hc->keep_alive &&
             hot->dev == hc->sb.st_dev && hot->ino == hc->sb.st_ino &&
             hot->size == hc->sb.st_size &&
             hot->mtime == hc->sb.st_mtime && hot->ctime == hc->sb.st_ctime &&
@@ -822,6 +825,7 @@ static void send_mime(httpd_conn* hc, int status, char* title, char* encodings,
             hot->mtime = hc->sb.st_mtime;
             hot->ctime = hc->sb.st_ctime;
             hot->date = now;
+            hot->keep_alive = hc->keep_alive;
             strcpy(hot->type, type);
             strcpy(hot->charset, hc->hs->charset);
             strcpy(hot->protocol, hc->protocol);
