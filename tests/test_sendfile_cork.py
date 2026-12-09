@@ -62,6 +62,8 @@ def receive(stream, *, method="GET", expected_size=SIZE):
 
 @unittest.skipUnless(SERVER.is_file() and os.name == "posix", "Build thttpd first")
 class SendfileCorkRegression(unittest.TestCase):
+    workers = 1
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="thttpd-cork-")
@@ -80,7 +82,8 @@ class SendfileCorkRegression(unittest.TestCase):
         config.write_text(
             f"port={cls.port}\nprotocol=ipv4\nhost=127.0.0.1\n"
             f"dir={cls.root}\nuser=nobody\nchroot=0\n"
-            "workers=4\nkeepalive=1\nphp_enabled=0\n"
+            f"workers={cls.workers}\n"
+            "keepalive=1\nphp_enabled=0\n"
             "ddos_enabled=0\nvhost=0\n"
         )
         config.chmod(0o644)
@@ -131,8 +134,8 @@ class SendfileCorkRegression(unittest.TestCase):
         self.session(8)
 
     def test_sendfile_threshold_boundary_and_fallback(self):
-        # Compare the exact 64 KiB sendfile candidate with a mapped 64 KiB-1
-        # response. Both must preserve framing across reused connections.
+        # Cover the medium-file boundary on both the mapped and prefork
+        # policies. Each response must preserve framing on socket reuse.
         self.session(8, "threshold.bin", 65536)
         self.session(8, "below-threshold.bin", 65535)
         with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
@@ -150,6 +153,10 @@ class SendfileCorkRegression(unittest.TestCase):
             for future in [pool.submit(self.session, 4) for _ in range(48)]:
                 future.result(timeout=45)
         self.assertIsNone(self.proc.poll())
+
+
+class PreforkSendfileCorkRegression(SendfileCorkRegression):
+    workers = 4
 
 
 if __name__ == "__main__":

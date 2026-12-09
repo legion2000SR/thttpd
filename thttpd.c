@@ -1456,6 +1456,11 @@ worker_event_loop: ;
     if (worker_count == 1)
         thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
 
+#ifdef __linux__
+    if (worker_count >= 4)
+        mmc_enable_medium_sendfile();
+#endif
+
     /* Initialize our connections table. */
     connects = NEW( connecttab, max_connects );
     if (connects == (connecttab*) 0) {
@@ -2730,24 +2735,14 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     }
 
 #ifdef __linux__
-    /* Headers are still pending here. For 256 KiB+ keep the existing
-     * validated zero-copy path. Medium files require a more selective
-     * policy: paired A/B results showed that using sendfile() at 64 KiB
-     * regresses a single worker's short connections, while helping
-     * persistent requests and busy prefork workers. Fall back to one
-     * writev() for the low-contention cases instead of paying for a
-     * second syscall and TCP_CORK where copying is cheaper.
-     * File authorisation and stat identity checks remain unchanged. */
+    /* Keep the established mmap/writev path for medium files with fewer
+     * than four workers. Only the prefork configurations which benefited
+     * in the paired benchmark may use the lower sendfile crossover. */
     {
-    int want_sendfile = hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD;
-    if (want_sendfile && hc->sb.st_size < (off_t)(256 * 1024)) {
-        if (worker_count == 1)
-            want_sendfile = hc->keep_alive;
-        else if (worker_count >= 4)
-            want_sendfile = !hc->keep_alive || num_connects >= 16;
-        else
-            want_sendfile = 0;
-    }
+    int want_sendfile = hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD ||
+        (worker_count >= 4 &&
+         hc->sb.st_size >= THTTPD_MEDIUM_SENDFILE_THRESHOLD &&
+         (!hc->keep_alive || num_connects >= 16));
     if (hc->sendfile_fd == -1 && want_sendfile &&
         c->next_byte_index < c->end_byte_index) {
         int fd = mmc_get_cached_fd(hc->file_address, &hc->sb);

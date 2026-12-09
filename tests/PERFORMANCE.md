@@ -122,12 +122,12 @@ as throughput before promoting any optimisation.
 
 ## 64 KiB sendfile threshold experiment
 
-PR #63 makes Linux sendfile eligible at 64 KiB instead of 256 KiB.
-For 64-256 KiB responses, dispatch chooses the zero-copy path only when
-worker count and connection mode justify it; smaller or low-contention
-requests retain the original mmap/writev() path. The experiment
-retains per-request stat/identity verification, the mapped fallback, and
-the maximum of 32 cached backing descriptors per worker.
+PR #63 makes 64 KiB files eligible for Linux sendfile with four or more
+workers. From 64 KiB up to the default 256 KiB crossover, short
+connections qualify, as do keep-alive requests with at least 16 active
+connections per worker. Fewer workers retain the original mmap/writev
+path and backing-descriptor policy. File verification and the 32-descriptor
+cap are unchanged.
 
 The `Paired 64 KiB sendfile threshold A/B` workflow compares it against
 the unchanged PR #62 build (256 KiB threshold) using 1/4 workers,
@@ -141,9 +141,7 @@ python3 tests/benchmark_wrk.py --baseline /path/to/pr62/thttpd \
   --concurrency 30 100 500
 ```
 
-An unconditional 64 KiB threshold regressed single-worker short connections
-by 3.5-4.6% at 100/500 clients in the first paired benchmark, while
-improving single-worker keep-alive and four-worker short connections.
-The adaptive dispatcher avoids zero-copy in those measured losing modes.
-Compare the adapted candidate against the unchanged 256 KiB baseline,
-and reject it if repeated measurements show material regressions.
+The first adaptive revision regressed single-worker keep-alive at 100
+and 500 clients by 5.3% and 11.8%, respectively. The revised policy keeps
+the original single-worker path. Use repeated paired measurements against
+PR #62 to verify the regression is gone and the prefork tuning pays off.

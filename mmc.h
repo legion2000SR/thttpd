@@ -28,15 +28,12 @@
 #ifndef _MMC_H_
 #define _MMC_H_
 
-/* Shared policy for Linux static-file sendfile() and backing-FD retention.
- * Make verified sendfile() available to 64 KiB static files. The request
- * dispatcher selects mmap/writev() for medium files when that is faster
- * for the connection mode and worker load. The mapped fallback remains
- * available if sendfile() cannot be used or file identity differs from the
- * authorised stat data. Override at build time to compare thresholds. */
+/* Default crossover; medium files are eligible only for busy prefork
+ * configurations. Keep the backing-FD threshold in sync at worker startup. */
 #ifndef THTTPD_SENDFILE_THRESHOLD
-#define THTTPD_SENDFILE_THRESHOLD (64 * 1024)
+#define THTTPD_SENDFILE_THRESHOLD (256 * 1024)
 #endif
+#define THTTPD_MEDIUM_SENDFILE_THRESHOLD (64 * 1024)
 
 /* Returns an mmap()ed area for the given file, or (void*) 0 on errors.
 ** If you have a stat buffer on the file, pass it in, otherwise pass 0.
@@ -51,6 +48,9 @@ void* mmc_map( char* filename, struct stat* sbP, struct timeval* nowP );
 void mmc_unmap( void* addr, struct stat* sbP, struct timeval* nowP );
 
 #ifdef __linux__
+/* Enable medium-file backing descriptors before serving requests. */
+void mmc_enable_medium_sendfile(void);
+
 /* Borrow a validated large-file descriptor while the caller holds the map.
  * Never close the returned fd; mmc_unmap() releases the map reference. */
 int mmc_get_cached_fd(void* addr, struct stat* sbP);
