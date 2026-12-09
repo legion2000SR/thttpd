@@ -21,6 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         workers: [2, 4]
+        mode: [close, keepalive]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -35,15 +36,17 @@ jobs:
           autoreconf -fiv
           ./configure
           make -j2
-      - name: Paired multiworker HTTP/1.1 throughput
+      - name: Paired multiworker HTTP/1.1 throughput (${{ matrix.mode }})
         run: |
           set -o pipefail
+          keepalive_flag=""
+          if [[ "${{ matrix.mode }}" == "keepalive" ]]; then keepalive_flag="--keepalive"; fi
           python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-epoll-master/thttpd \
             --workers ${{ matrix.workers }} --duration 3 --rounds 3 \
-            --payload-size 4096 --concurrency 30 100 500 | tee multiworker-wrk.txt
+            $keepalive_flag --payload-size 4096 --concurrency 30 100 500 | tee multiworker-wrk.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: multiworker-${{ matrix.workers }}-comparison
+          name: multiworker-${{ matrix.workers }}-${{ matrix.mode }}-comparison
           path: multiworker-wrk.txt
           if-no-files-found: warn
