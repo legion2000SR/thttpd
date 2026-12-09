@@ -1370,6 +1370,14 @@ int main(int argc, char** argv) {
                 if (shutting_down) {
                     if (supervisor_graceful) {
                         if (!graceful_notified) {
+                            /* The supervisor does not accept clients, but it
+                             * still owns the bound listeners. During a
+                             * SO_REUSEPORT generation handover those sockets
+                             * could otherwise receive and queue new
+                             * connections with no accepting worker. Release
+                             * them before asking workers to drain. Each
+                             * worker owns separate inherited descriptors. */
+                            httpd_unlisten(hs);
                             for (i = 0; i < worker_count; ++i)
                                 if (children[i] > 0) (void)kill(children[i], SIGUSR1);
                             graceful_notified = 1;

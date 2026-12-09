@@ -328,7 +328,7 @@ pidfile=/run/thttpd.pid
 thttpd -s reload
 ```
 
-The stable master starts a fresh worker generation using the new complete configuration, waits for readiness, then drains the old generation. This supports changes to ports, worker counts, roots, virtual hosts, security rules and PHP settings. It relies on Linux `SO_REUSEPORT`; old and new listeners can overlap briefly. A failed new generation leaves the old one running. **The command confirms signal delivery, not successful adoption of the new configuration**: inspect logs and verify the new listener. The separate TLS frontend is not reloaded by this command.
+The stable master starts a fresh worker generation using the new complete configuration, waits for readiness, then drains the old generation. During a graceful handover, the retiring multiworker supervisor closes its own listening sockets so it cannot retain unserviced sockets in the SO_REUSEPORT group. This supports changes to ports, worker counts, roots, virtual hosts, security rules and PHP settings. It relies on Linux `SO_REUSEPORT`; old and new listeners can overlap briefly. A failed new generation leaves the old one running. Retired generations are allowed up to 120 seconds to finish active requests; after that the master sends SIGTERM to reclaim stalled generations and prevent reload slots being exhausted. This is a safety bound rather than a guarantee that long-running requests will finish. **The command confirms signal delivery, not successful adoption of the new configuration**: inspect logs and verify the new listener. The separate TLS frontend is not reloaded by this command.
 
 Other operational signals: `SIGUSR1` requests graceful drain; `SIGUSR2` requests a statistics snapshot. In multiworker mode, signal the supervisor. The older standalone in-worker SIGHUP path supports limited log/stat settings, not the managed full-generation reload.
 
@@ -386,6 +386,7 @@ Selected regression suites (run after building):
 python3 tests/test_http_regression.py
 python3 tests/test_keepalive.py
 python3 tests/test_full_reload.py
+python3 tests/test_reload_config_domains.py
 python3 tests/test_stage1_security.py
 python3 tests/test_stage2_administration.py
 python3 tests/test_custom_error_pages.py

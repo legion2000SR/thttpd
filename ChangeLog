@@ -5,6 +5,15 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-09  Full native reload safety and integration validation (PR #59)
+  - Retire old prefork supervisors' listener descriptors before worker drain
+    to prevent SO_REUSEPORT sockets queuing connections without acceptors.
+  - Bound old generation drain time to 120 seconds, reclaiming stalled
+    generations while leaving newly active workers untouched.
+  - Extend live reload tests for vhost changes, PHP-FPM sockets, worker counts,
+    security policy, repeated handovers and rejected candidate rollback.
+  - Run integration tests under GCC, Clang, sanitizers and PHP/WordPress CI.
+
 2026-12-07  WordPress and PHP-FPM integration (development PR)
   - Add opt-in WordPress pretty-permalink fallback to current-vhost index.php;
     existing files, scripts and hidden paths retain normal handling.
