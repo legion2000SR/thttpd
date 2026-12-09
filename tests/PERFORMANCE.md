@@ -122,8 +122,10 @@ as throughput before promoting any optimisation.
 
 ## 64 KiB sendfile threshold experiment
 
-PR #63 lowers the Linux sendfile activation size from 256 KiB to 64 KiB
-so medium-sized files can avoid a userspace body copy. The experiment
+PR #63 makes Linux sendfile eligible at 64 KiB instead of 256 KiB.
+For 64-256 KiB responses, dispatch chooses the zero-copy path only when
+worker count and connection mode justify it; smaller or low-contention
+requests retain the original mmap/writev() path. The experiment
 retains per-request stat/identity verification, the mapped fallback, and
 the maximum of 32 cached backing descriptors per worker.
 
@@ -139,7 +141,9 @@ python3 tests/benchmark_wrk.py --baseline /path/to/pr62/thttpd \
   --concurrency 30 100 500
 ```
 
-A smaller threshold is not automatically faster: an extra descriptor
-and `sendfile()` setup may cost more than the single `writev()` on
-hot medium-sized files. Keep the previous threshold if measured A/B
-results regress in either connection mode.
+An unconditional 64 KiB threshold regressed single-worker short connections
+by 3.5-4.6% at 100/500 clients in the first paired benchmark, while
+improving single-worker keep-alive and four-worker short connections.
+The adaptive dispatcher avoids zero-copy in those measured losing modes.
+Compare the adapted candidate against the unchanged 256 KiB baseline,
+and reject it if repeated measurements show material regressions.
