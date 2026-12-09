@@ -1,6 +1,11 @@
 name: Paired keep-alive hot-header cache A/B
 
 on:
+  push:
+    paths:
+      - 'libhttpd.c'
+      - 'tests/test_keepalive.py'
+      - '.github/workflows/keepalive-cache-ab.yml'
   pull_request:
     paths:
       - 'libhttpd.c'
