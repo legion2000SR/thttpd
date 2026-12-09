@@ -35,6 +35,9 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 RestrictSUIDSGID=yes
+# Prevent the HTTP process from creating new namespaces or observing other users' processes.
+RestrictNamespaces=yes
+ProtectProc=invisible
 LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
