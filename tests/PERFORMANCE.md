@@ -119,3 +119,27 @@ with one and four workers. The four-server comparison also includes pinned
 Lwan; winning one synthetic static workload does not establish the world's
 fastest web server. Compare body integrity, socket errors and memory as well
 as throughput before promoting any optimisation.
+
+## 64 KiB sendfile threshold experiment
+
+PR #63 lowers the Linux sendfile activation size from 256 KiB to 64 KiB
+so medium-sized files can avoid a userspace body copy. The experiment
+retains per-request stat/identity verification, the mapped fallback, and
+the maximum of 32 cached backing descriptors per worker.
+
+The `Paired 64 KiB sendfile threshold A/B` workflow compares it against
+the unchanged PR #62 build (256 KiB threshold) using 1/4 workers,
+close and keep-alive, 64 KiB and 1 MiB responses, and 30/100/500
+concurrent clients. Reproduce locally with:
+
+```sh
+python3 tests/test_sendfile_cork.py
+python3 tests/benchmark_wrk.py --baseline /path/to/pr62/thttpd \
+  --workers 4 --rounds 3 --duration 3 --payload-size 65536 1048576 \
+  --concurrency 30 100 500
+```
+
+A smaller threshold is not automatically faster: an extra descriptor
+and `sendfile()` setup may cost more than the single `writev()` on
+hot medium-sized files. Keep the previous threshold if measured A/B
+results regress in either connection mode.
