@@ -29,9 +29,10 @@
 #define _MMC_H_
 
 /* Shared policy for Linux static-file sendfile() and backing-FD retention.
- * 64 KiB is a test candidate: avoid copying medium-sized hot files through
- * userspace. The normal mmap/writev fallback remains available when
- * sendfile() cannot be used or the on-disk identity differs from the
+ * Make verified sendfile() available to 64 KiB static files. The request
+ * dispatcher selects mmap/writev() for medium files when that is faster
+ * for the connection mode and worker load. The mapped fallback remains
+ * available if sendfile() cannot be used or file identity differs from the
  * authorised stat data. Override at build time to compare thresholds. */
 #ifndef THTTPD_SENDFILE_THRESHOLD
 #define THTTPD_SENDFILE_THRESHOLD (64 * 1024)
