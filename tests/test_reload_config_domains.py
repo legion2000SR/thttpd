@@ -43,7 +43,7 @@ def request(port, path="/index.html", host="example.test", extra=b"", method="GE
         while True:
             try:
                 block = conn.recv(65536)
-            except ConnectionResetError:
+            except (ConnectionResetError, TimeoutError):
                 break
             if not block:
                 break
@@ -78,13 +78,13 @@ class ReloadDomains(unittest.TestCase):
         self.port = free_port()
         self.proc = None
 
-    def config_write(self, workers=1, extra=""):
+    def config_write(self, workers=1, php_enabled=0, ddos_enabled=0, extra=""):
         # Each candidate is a complete configuration, not a partial overlay.
         self.config.write_text(
             f"port={self.port}\nprotocol=ipv4\nhost=127.0.0.1\n"
             f"dir={self.root}\nuser=nobody\nchroot=0\n"
             f"pidfile={self.pidfile}\nworkers={workers}\n"
-            "php_enabled=0\nddos_enabled=0\n" + extra
+            f"php_enabled={php_enabled}\nddos_enabled={ddos_enabled}\n" + extra
         )
         self.config.chmod(0o644)
 
@@ -161,10 +161,10 @@ class ReloadDomains(unittest.TestCase):
         original = request(self.port, extra=large_header)
         self.assertIn(b"200", original.split(b"\r\n", 1)[0])
 
-        self.config_write(workers=3, extra=(
+        self.config_write(workers=3, ddos_enabled=1, extra=(
             "vhost=1\nvhost_map=example.test:site_b\n"
             "vhost_static_only=example.test\n"
-            "ddos_enabled=1\nddos_max_header_bytes=512\n"
+            "ddos_max_header_bytes=512\n"
         ))
         self.reload()
         self.wait_body(b"NEW_HOST")
@@ -194,8 +194,8 @@ class ReloadDomains(unittest.TestCase):
         disabled = request(self.port, path="/index.php", host="localhost")
         self.assertNotIn(b"source must not leak", disabled)
 
-        self.config_write(workers=2, extra=(
-            f"php_enabled=1\nphp_fpm_socket={first.path}\n"
+        self.config_write(workers=2, php_enabled=1, extra=(
+            f"php_fpm_socket={first.path}\n"
         ))
         self.reload()
         self.wait_body(b"URI=/index.php", path="/index.php", host="localhost")
@@ -204,8 +204,8 @@ class ReloadDomains(unittest.TestCase):
             before = len(first.observed)
         self.assertGreater(before, 0, "First FastCGI backend was not used")
 
-        self.config_write(workers=2, extra=(
-            f"php_enabled=1\nphp_fpm_socket={second.path}\n"
+        self.config_write(workers=2, php_enabled=1, extra=(
+            f"php_fpm_socket={second.path}\n"
         ))
         self.reload()
         self.wait_body(b"URI=/index.php", path="/index.php", host="localhost")
