@@ -5,6 +5,15 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-09  HTTP/1.1 persistent header reuse (experimental)
+  - Extend the existing stat-validated 200 OK header cache to eligible
+    keep-alive responses, keyed by Connection mode; preserve close replies.
+  - Recheck file dev, inode, size, mtime and ctime on every request; keep
+    range, error, encoded and dynamic responses outside this cache.
+  - Add socket regressions for mixed modes and same-second file changes.
+  - Pair against PR #61 with one and four workers, and run four-server
+    comparisons against Nginx, Apache and pinned Lwan before merging.
+
 2026-12-09  Linux prefork EPOLLEXCLUSIVE listener experiment (PR #61)
   - For four or more workers, register shared listening sockets with
     EPOLLEXCLUSIVE when the Linux kernel supports it. One- and two-worker
