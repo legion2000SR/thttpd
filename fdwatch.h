@@ -63,6 +63,10 @@ int fdwatch_get_nfiles( void );
 /* Add a descriptor to the watch list.  rw is either FDW_READ or FDW_WRITE.  */
 void fdwatch_add_fd( int fd, void* client_data, int rw );
 
+/* Register a shared listening socket; uses EPOLLEXCLUSIVE on Linux when
+ * supported and ordinary read readiness on other kernels/backends. */
+void fdwatch_add_listener_fd( int fd );
+
 /* Switch read/write readiness without unregistering on epoll. */
 int fdwatch_change_fd( int fd, void* client_data, int rw );
 
