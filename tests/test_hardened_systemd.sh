@@ -46,6 +46,15 @@ systemctl daemon-reload
 systemd-analyze verify "/run/systemd/system/$unit"
 systemctl start "$unit"
 systemctl is-active --quiet "$unit"
+# Verify the kernel-facing systemd sandbox was applied, not just parsed.
+[[ "$(systemctl show -P NoNewPrivileges "$unit")" == "yes" ]]
+[[ "$(systemctl show -P RestrictNamespaces "$unit")" == "yes" ]]
+[[ "$(systemctl show -P ProtectProc "$unit")" == "invisible" ]]
+filter="$(systemctl show -P SystemCallFilter "$unit")"
+[[ "$filter" == *mount* && "$filter" == *reboot* && "$filter" == *module* ]] || {
+  echo "Expected system call filter missing: $filter" >&2
+  exit 1
+}
 python3 - "$port" <<'PY'
 import socket,sys,time
 port=int(sys.argv[1])
