@@ -1474,9 +1474,9 @@ worker_event_loop: ;
 
     if (hs != (httpd_server*) 0) {
         if (hs->listen4_fd != -1)
-            fdwatch_add_fd(hs->listen4_fd, (void*) 0, FDW_READ);
+            fdwatch_add_listener_fd(hs->listen4_fd);
         if (hs->listen6_fd != -1)
-            fdwatch_add_fd(hs->listen6_fd, (void*) 0, FDW_READ);
+            fdwatch_add_listener_fd(hs->listen6_fd);
     }
 
     if (log_rotate_size != 0 && log_rotate_lock_fd >= 0 &&
