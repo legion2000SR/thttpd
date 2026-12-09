@@ -2735,14 +2735,16 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     }
 
 #ifdef __linux__
-    /* Keep the established mmap/writev path for medium files with fewer
-     * than four workers. Only the prefork configurations which benefited
-     * in the paired benchmark may use the lower sendfile crossover. */
+    /* A medium-sized file benefits from sendfile only when a prefork
+     * worker is busy. At low load, keep the single writev() of headers
+     * and mapped body: short-lived connections regressed when every
+     * 64 KiB request was forced through a split sendfile response.
+     * Large files keep their existing zero-copy policy regardless. */
     {
     int want_sendfile = hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD ||
         (worker_count >= 4 &&
          hc->sb.st_size >= THTTPD_MEDIUM_SENDFILE_THRESHOLD &&
-         (!hc->keep_alive || num_connects >= 16));
+         num_connects >= 16);
     if (hc->sendfile_fd == -1 && want_sendfile &&
         c->next_byte_index < c->end_byte_index) {
         int fd = mmc_get_cached_fd(hc->file_address, &hc->sb);

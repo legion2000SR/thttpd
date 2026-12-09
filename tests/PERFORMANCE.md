@@ -122,12 +122,21 @@ as throughput before promoting any optimisation.
 
 ## 64 KiB sendfile threshold experiment
 
-PR #63 makes 64 KiB files eligible for Linux sendfile with four or more
-workers. From 64 KiB up to the default 256 KiB crossover, short
-connections qualify, as do keep-alive requests with at least 16 active
-connections per worker. Fewer workers retain the original mmap/writev
-path and backing-descriptor policy. File verification and the 32-descriptor
-cap are unchanged.
+PR #63 introduced an adaptive 64 KiB Linux sendfile threshold for
+four or more workers. The subsequent load-gating experiment requires
+at least 16 active connections *within the current worker* before
+medium files (64 KiB to below 256 KiB) use sendfile, regardless of
+whether the response is keep-alive or connection-close. At lower loads,
+the existing combined mmap/writev path avoids splitting headers and
+body into separate syscalls. Files of 256 KiB and larger retain the
+original sendfile policy. One- to three-worker configurations, file
+verification and the 32-descriptor cap are unchanged.
+
+Reason for the additional gate: in one three-round same-runner test,
+four-worker 64 KiB keep-alive improved about 21% at 100 clients and
+25% at 500, while 30-client connection-close worsened about 5%.
+The new change targets that low-load regression. Repeat paired
+measurements against PR #63 before considering a merge.
 
 The `Paired 64 KiB sendfile threshold A/B` workflow compares it against
 the unchanged PR #62 build (256 KiB threshold) using 1/4 workers,

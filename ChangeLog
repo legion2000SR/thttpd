@@ -5,6 +5,14 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-09  Per-worker load gate for 64 KiB sendfile (experimental)
+  - Retain the mmap/writev fast path for medium files when fewer than 16
+    connections are active in a four-or-more-worker process.
+  - Avoid low-load short-connection regressions without removing the
+    measured high-concurrency sendfile benefit; paired CI validation
+    against the previous experimental branch is required.
+  - Do not merge to master until correctness and sustained speed tests pass.
+
 2026-12-09  64 KiB Linux sendfile threshold experiment (PR #63)
   - Keep the original 256 KiB crossover and descriptor policy with fewer
     than four workers. Enable pinned, fstat-verified 64 KiB sendfile() only
