@@ -21,6 +21,28 @@ The GitHub CI workflow also compiles and runs
 `tests/test_fdwatch_epoll.c` directly to verify more than 1024
 simultaneous ready events and safe descriptor reuse.
 
+## Multiworker listener contention (Linux)
+
+With `workers=2` or more, each worker owns an independent epoll instance but
+shares the inherited listening socket. Linux `EPOLLEXCLUSIVE` can prevent
+multiple worker event loops from waking for the same pending connection.
+When unavailable, the server uses standard `EPOLLIN` registration.
+
+The `Multiworker epoll listener A/B benchmark` workflow compares unchanged
+`master`, the candidate and Nginx with equal 2-worker and 4-worker counts,
+4 KiB responses, and 30/100/500 concurrent short-lived clients:
+
+```sh
+python3 tests/benchmark_wrk.py --baseline /path/to/master/thttpd \
+  --workers 4 --duration 3 --rounds 3 \
+  --payload-size 4096 --concurrency 30 100 500
+```
+
+The same workload and `workers` setting are applied to both thttpd
+binaries and Nginx. Assess `socket_errors`, repeated median throughput,
+and any cost to lower-concurrency workloads before recommending a change.
+Worker scaling raises the aggregate process memory footprint.
+
 ## HTTP throughput comparisons
 
 For the local HTTP throughput harness (a server you control):
