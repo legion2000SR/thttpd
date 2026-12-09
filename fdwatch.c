@@ -37,6 +37,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <errno.h>
 
 #ifndef MIN
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
@@ -250,6 +251,12 @@ fdwatch_get_nfiles( void )
 }
 
 
+#ifdef HAVE_EPOLL
+/* Nonblocking listener registration is marked explicitly so only sockets
+ * shared by prefork workers receive Linux EPOLLEXCLUSIVE. */
+static int registering_exclusive_listener;
+#endif
+
 /* Add a descriptor to the watch list.  rw is either FDW_READ or FDW_WRITE.  */
 void
 fdwatch_add_fd( int fd, void* client_data, int rw )
@@ -264,6 +271,22 @@ fdwatch_add_fd( int fd, void* client_data, int rw )
     fd_data[fd] = client_data;
 }
 
+
+/* Listener fds are only read; never change their epoll interest with MOD
+ * after exclusive registration. Ordinary client fds use fdwatch_add_fd(). */
+void
+fdwatch_add_listener_fd( int fd, int exclusive )
+{
+#ifdef HAVE_EPOLL
+    registering_exclusive_listener = exclusive;
+#else
+    (void) exclusive;
+#endif
+    fdwatch_add_fd( fd, (void*) 0, FDW_READ );
+#ifdef HAVE_EPOLL
+    registering_exclusive_listener = 0;
+#endif
+}
 
 #ifdef HAVE_EPOLL
 static int ep_fd;
@@ -773,8 +796,26 @@ epoll_add_fd( int fd, int rw )
         ev.events = 0;
         break;
     }
+#ifdef EPOLLEXCLUSIVE
+    /* Multiple prefork event loops share the same listener. Wake at most
+     * one exclusively registered waiter, avoiding the accept herd.
+     * Accepted client sockets must never use this flag. */
+    if (registering_exclusive_listener && rw == FDW_READ)
+        ev.events |= EPOLLEXCLUSIVE;
+#endif
     if (epoll_ctl(ep_fd, EPOLL_CTL_ADD, fd, &ev) < 0)
     {
+#ifdef EPOLLEXCLUSIVE
+        /* Older kernels reject EPOLLEXCLUSIVE. Keep the existing functional
+         * epoll behaviour rather than failing server startup. */
+        if ((ev.events & EPOLLEXCLUSIVE) &&
+            (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS))
+        {
+            ev.events &= ~EPOLLEXCLUSIVE;
+            if (epoll_ctl(ep_fd, EPOLL_CTL_ADD, fd, &ev) == 0)
+                return;
+        }
+#endif
         perror("epoll_ctl( EPOLL_CTL_ADD)");
         exit(1);
     }

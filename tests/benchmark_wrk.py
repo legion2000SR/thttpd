@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Sustained closed-connection HTTP benchmark with wrk.
+"""Sustained HTTP/1.1 close or keep-alive benchmark with wrk.
 
-Both nginx and thttpd use one worker, no keep-alive, and access logging disabled.
-Results are exploratory; compare paired medians and check socket errors.\nPrior logged-thttpd benchmarks are not directly comparable.
+Both nginx and thttpd use the same configured worker count, connection mode,
+and disabled access logging. Results are exploratory; compare paired medians,
+check socket errors, and do not compare absolute rates across hosted runners.
 """
 import argparse
 import json
@@ -17,15 +18,16 @@ from benchmark_nginx import free_port, get, run_process
 SERVER = pathlib.Path(__file__).resolve().parents[1] / "thttpd"
 
 
-def wrk(port, concurrency, duration, script=None):
+def wrk(port, concurrency, duration, script=None, keepalive=False):
     # wrk requires at least one connection per thread. For c=1, use
     # exactly one client thread so single-connection measurements are valid.
     client_threads = min(4, concurrency)
     command = [
         "wrk", f"-t{client_threads}", f"-c{concurrency}", f"-d{duration}s",
-        "-H", "Connection: close",
         f"http://127.0.0.1:{port}/payload.bin",
     ]
+    if not keepalive:
+        command += ["-H", "Connection: close"]
     if script is not None:
         command += ["-s", str(script)]
     run = subprocess.run(command, capture_output=True, text=True,
@@ -53,10 +55,14 @@ def main():
     p.add_argument("--duration", type=int, default=6)
     p.add_argument("--concurrency", type=int, nargs="+", default=[30, 100, 500])
     p.add_argument("--payload-size", type=int, nargs="+", default=[4096, 65536, 1048576])
+    p.add_argument("--keepalive", action="store_true",
+                   help="Reuse HTTP/1.1 connections on all compared servers")
+    p.add_argument("--workers", type=int, default=1,
+                   help="Match nginx and thttpd worker counts (1..16)")
     p.add_argument("--assets", type=int, default=1,
                    help="Rotate through this many static assets (1: original payload.bin)")
     a = p.parse_args()
-    if a.rounds < 1 or a.duration < 2 or any(c < 1 for c in a.concurrency) or a.assets < 1 or a.assets > 128:
+    if a.rounds < 1 or a.duration < 2 or any(c < 1 for c in a.concurrency) or a.assets < 1 or a.assets > 128 or not 1 <= a.workers <= 16:
         p.error("Invalid benchmark duration, rounds or concurrency")
     if not SERVER.exists() or not shutil.which("nginx") or not shutil.which("wrk"):
         p.error("Build ./thttpd and install nginx and wrk")
@@ -99,11 +105,20 @@ def main():
                     port = free_port()
                     if name in ("thttpd", "baseline"):
                         config = root / "thttpd.conf"
-                        config.write_text(
+                        # Historical baseline builds used by the legacy
+                        # benchmarks predate the keepalive config directive.
+                        # With Connection: close, omit it entirely: disabled
+                        # keep-alive is already the upstream default.
+                        # The HTTP/1.1 keep-alive benchmark explicitly opts
+                        # in, and only compares builds supporting the option.
+                        config_text = (
                             f"port={port}\nprotocol=ipv4\nhost=127.0.0.1\ndir={www}\n"
-                            "user=nobody\nchroot=0\nworkers=1\nphp_enabled=0\n"
+                            f"user=nobody\nchroot=0\nworkers={a.workers}\nphp_enabled=0\n"
                             "ddos_enabled=0\nvhost=0\nlogfile=/dev/null\n"
                         )
+                        if a.keepalive:
+                            config_text += "keepalive=1\n"
+                        config.write_text(config_text)
                         binary = SERVER if name == "thttpd" else pathlib.Path(a.baseline)
                         cmd = [str(binary), "-C", str(config), "-D"]
                     else:
@@ -112,9 +127,9 @@ def main():
                         (prefix / "logs").mkdir(exist_ok=True)
                         config = prefix / "nginx.conf"
                         config.write_text(
-                            "worker_processes 1;\npid nginx.pid;\n"
+                            f"worker_processes {a.workers};\npid nginx.pid;\n"
                             "events { worker_connections 1024; }\n"
-                            "http { access_log off; sendfile on; keepalive_timeout 0; "
+                            f"http {{ access_log off; sendfile on; keepalive_timeout {30 if a.keepalive else 0}s; "
                             f"server {{ listen 127.0.0.1:{port}; root {www}; }} }}\n"
                         )
                         cmd = ["nginx", "-p", str(prefix) + "/", "-c",
@@ -125,7 +140,8 @@ def main():
                         for concurrent in a.concurrency:
                             print(f"Benchmark {name}: size={size}, c={concurrent}, "
                                   f"round={run_index + 1}", flush=True)
-                            result = wrk(port, concurrent, a.duration, asset_script)
+                            result = wrk(port, concurrent, a.duration, asset_script,
+                                         keepalive=a.keepalive)
                             row = {"name": name, "size": size, "concurrency": concurrent,
                                    "round": run_index + 1, **result}
                             data["samples"].append(row)

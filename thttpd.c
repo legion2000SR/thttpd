@@ -1456,6 +1456,11 @@ worker_event_loop: ;
     if (worker_count == 1)
         thttpd_set_title("thttpd: worker [privsep:%u]", (unsigned)port);
 
+#ifdef __linux__
+    if (worker_count >= 4)
+        mmc_enable_medium_sendfile();
+#endif
+
     /* Initialize our connections table. */
     connects = NEW( connecttab, max_connects );
     if (connects == (connecttab*) 0) {
@@ -1474,9 +1479,9 @@ worker_event_loop: ;
 
     if (hs != (httpd_server*) 0) {
         if (hs->listen4_fd != -1)
-            fdwatch_add_fd(hs->listen4_fd, (void*) 0, FDW_READ);
+            fdwatch_add_listener_fd(hs->listen4_fd, worker_count >= 4);
         if (hs->listen6_fd != -1)
-            fdwatch_add_fd(hs->listen6_fd, (void*) 0, FDW_READ);
+            fdwatch_add_listener_fd(hs->listen6_fd, worker_count >= 4);
     }
 
     if (log_rotate_size != 0 && log_rotate_lock_fd >= 0 &&
@@ -2730,9 +2735,17 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     }
 
 #ifdef __linux__
-    /* Headers are still pending here; validate the file now so that
-     * sendfile can take over as soon as the response headers are sent. */
-    if (hc->sendfile_fd == -1 && hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD &&
+    /* A medium-sized file benefits from sendfile only when a prefork
+     * worker is busy. At low load, keep the single writev() of headers
+     * and mapped body: short-lived connections regressed when every
+     * 64 KiB request was forced through a split sendfile response.
+     * Large files keep their existing zero-copy policy regardless. */
+    {
+    int want_sendfile = hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD ||
+        (worker_count >= 4 &&
+         hc->sb.st_size >= THTTPD_MEDIUM_SENDFILE_THRESHOLD &&
+         num_connects >= 16);
+    if (hc->sendfile_fd == -1 && want_sendfile &&
         c->next_byte_index < c->end_byte_index) {
         int fd = mmc_get_cached_fd(hc->file_address, &hc->sb);
         int borrowed = fd >= 0;
@@ -2754,6 +2767,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         } else
             hc->sendfile_fd = -2;
     }
+    } /* medium-file transfer policy */
 #endif
 
     /* Cool, we have a valid connection and a file to send to it. */
@@ -2763,19 +2777,12 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     client_data.p = c;
 
  #if defined(__linux__) && defined(TCP_CORK)
-    /* Match the original socket setting for large sendfile transfers.
-     * Inherited TCP_NODELAY helps mapped files, but sendfile uses TCP_CORK
-     * to coalesce headers with the file body. Turn NODELAY back off for
-     * that path, preserving its previously proven transfer behaviour.
-     * If TCP_CORK then fails, the regular per-request fallback enables
-     * TCP_NODELAY again. */
-    if (hc->accepted_nodelay && hc->sendfile_fd >= 0 &&
-        !hc->got_range && c->max_limit == THROTTLE_NOLIMIT) {
-        int off = 0;
-        if (setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
-                       (char*) &off, sizeof(off)) == 0)
-            hc->accepted_nodelay = 0;
-    }
+    /* Linux TCP_CORK takes precedence over an inherited TCP_NODELAY.
+     * Do not toggle NODELAY off/on around sendfile: enabling CORK groups
+     * headers and the file body even when NODELAY remains set. Leaving the
+     * inherited state intact saves two setsockopt calls per large static
+     * response, while the existing close/keep-alive paths still uncork.
+     * This does not apply to non-Linux sockets or unsent body fallbacks. */
     /* For a full, unthrottled sendfile response, hold the short headers
      * until the first file-body packet. Release the cork on every close
      * path, including errors and lingering-close transitions. */
@@ -2882,8 +2889,10 @@ send_more:
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else {
 #ifdef __linux__
-        /* Keep the body untouched so the next writable event can sendfile it. */
-        if (hc->sb.st_size >= THTTPD_SENDFILE_THRESHOLD && c->end_byte_index > c->next_byte_index) {
+        /* Only split headers from the body when a verified sendfile fd
+         * is actually selected. For a medium file intentionally using
+         * mmap, preserve the single header+body writev() fast path. */
+        if (hc->sendfile_fd >= 0 && c->end_byte_index > c->next_byte_index) {
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else
 #endif

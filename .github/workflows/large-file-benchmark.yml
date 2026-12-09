@@ -7,6 +7,12 @@ on:
       - 'libhttpd.c'
       - 'tests/benchmark_wrk.py'
       - '.github/workflows/large-file-benchmark.yml'
+  pull_request:
+    paths:
+      - 'thttpd.c'
+      - 'libhttpd.c'
+      - 'tests/benchmark_wrk.py'
+      - '.github/workflows/large-file-benchmark.yml'
   workflow_dispatch:
 
 permissions:

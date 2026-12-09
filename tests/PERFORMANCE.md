@@ -21,6 +21,29 @@ The GitHub CI workflow also compiles and runs
 `tests/test_fdwatch_epoll.c` directly to verify more than 1024
 simultaneous ready events and safe descriptor reuse.
 
+## Multiworker listener contention (Linux)
+
+With `workers=2` or more, each worker owns an independent epoll instance but
+shares the inherited listening socket. For **four or more workers**, Linux
+`EPOLLEXCLUSIVE` can prevent multiple event loops waking for the same pending
+connection. One or two workers retain the existing listener registration;
+unsupported kernels also fall back to ordinary `EPOLLIN`.
+
+The `Multiworker epoll listener A/B benchmark` workflow compares unchanged
+`master`, the candidate and Nginx with equal 2-worker and 4-worker counts,
+4 KiB responses, and 30/100/500 concurrent short-lived clients:
+
+```sh
+python3 tests/benchmark_wrk.py --baseline /path/to/master/thttpd \
+  --workers 4 --duration 3 --rounds 3 \
+  --payload-size 4096 --concurrency 30 100 500
+```
+
+The same workload and `workers` setting are applied to both thttpd
+binaries and Nginx. Assess `socket_errors`, repeated median throughput,
+and any cost to lower-concurrency workloads before recommending a change.
+Worker scaling raises the aggregate process memory footprint.
+
 ## HTTP throughput comparisons
 
 For the local HTTP throughput harness (a server you control):
@@ -76,3 +99,58 @@ cache warmup, worker counts and logging.
 Use `tests/profile_static_syscalls.py` on Linux when diagnosing file and
 network syscall overhead. It traces the servers and therefore **must not**
 be used as a throughput timing benchmark.
+
+## Persistent-response header cache experiment
+
+The experimental HTTP/1.1 static header-cache branch reuses formatted headers
+only after ordinary per-request path/permission, stat identity, MIME and
+configuration checks. Connection mode is included in its key; changed files,
+partial responses, CGI/PHP and negotiated content bypass the cache as needed.
+
+```sh
+python3 tests/test_keepalive.py
+python3 tests/benchmark_wrk.py --baseline /path/to/pr61/thttpd \\
+  --workers 4 --keepalive --rounds 3 --duration 3 \\
+  --payload-size 4096 16384 --concurrency 30 100 500
+```
+
+The paired cache workflow separately tests keep-alive and Connection: close
+with one and four workers. The four-server comparison also includes pinned
+Lwan; winning one synthetic static workload does not establish the world's
+fastest web server. Compare body integrity, socket errors and memory as well
+as throughput before promoting any optimisation.
+
+## 64 KiB sendfile threshold experiment
+
+PR #63 introduced an adaptive 64 KiB Linux sendfile threshold for
+four or more workers. The subsequent load-gating experiment requires
+at least 16 active connections *within the current worker* before
+medium files (64 KiB to below 256 KiB) use sendfile, regardless of
+whether the response is keep-alive or connection-close. At lower loads,
+the existing combined mmap/writev path avoids splitting headers and
+body into separate syscalls. Files of 256 KiB and larger retain the
+original sendfile policy. One- to three-worker configurations, file
+verification and the 32-descriptor cap are unchanged.
+
+Reason for the additional gate: in one three-round same-runner test,
+four-worker 64 KiB keep-alive improved about 21% at 100 clients and
+25% at 500, while 30-client connection-close worsened about 5%.
+The new change targets that low-load regression. Repeat paired
+measurements against PR #63 before considering a merge.
+
+The `Paired 64 KiB sendfile threshold A/B` workflow compares it against
+the unchanged PR #62 build (256 KiB threshold) using 1/4 workers,
+close and keep-alive, 64 KiB and 1 MiB responses, and 30/100/500
+concurrent clients. Reproduce locally with:
+
+```sh
+python3 tests/test_sendfile_cork.py
+python3 tests/benchmark_wrk.py --baseline /path/to/pr62/thttpd \
+  --workers 4 --rounds 3 --duration 3 --payload-size 65536 1048576 \
+  --concurrency 30 100 500
+```
+
+The first adaptive revision regressed single-worker keep-alive at 100
+and 500 clients by 5.3% and 11.8%, respectively. The revised policy keeps
+the original single-worker path. Use repeated paired measurements against
+PR #62 to verify the regression is gone and the prefork tuning pays off.

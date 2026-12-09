@@ -1,0 +1,52 @@
+name: Multiworker epoll listener A/B benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'fdwatch.c'
+      - 'fdwatch.h'
+      - 'thttpd.c'
+      - 'tests/benchmark_wrk.py'
+      - '.github/workflows/multiworker-epoll-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: [2, 4]
+        mode: [close, keepalive]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install benchmark requirements
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Build master and candidate
+        run: |
+          set -euo pipefail
+          git worktree add /tmp/thttpd-epoll-master origin/master
+          (cd /tmp/thttpd-epoll-master && autoreconf -fiv && ./configure && make -j2)
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Paired multiworker HTTP/1.1 throughput (${{ matrix.mode }})
+        run: |
+          set -o pipefail
+          keepalive_flag=""
+          if [[ "${{ matrix.mode }}" == "keepalive" ]]; then keepalive_flag="--keepalive"; fi
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-epoll-master/thttpd \
+            --workers ${{ matrix.workers }} --duration 3 --rounds 3 \
+            $keepalive_flag --payload-size 4096 --concurrency 30 100 500 | tee multiworker-wrk.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: multiworker-${{ matrix.workers }}-${{ matrix.mode }}-comparison
+          path: multiworker-wrk.txt
+          if-no-files-found: warn

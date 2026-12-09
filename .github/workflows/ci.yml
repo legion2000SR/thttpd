@@ -54,6 +54,8 @@ jobs:
         run: python3 tests/test_http_regression.py
       - name: HTTP/1.1 keep-alive integration
         run: python3 tests/test_keepalive.py
+      - name: TCP cork large sendfile regression
+        run: python3 tests/test_sendfile_cork.py
       - name: WordPress FastCGI integration (mock backend)
         run: python3 tests/test_wordpress_fastcgi.py
       - name: Stage 2 structured logging and vhost controls
@@ -158,6 +160,8 @@ jobs:
         run: python3 tests/test_http_regression.py
       - name: HTTP/1.1 keep-alive with sanitizers
         run: python3 tests/test_keepalive.py
+      - name: TCP cork large sendfile with sanitizers
+        run: python3 tests/test_sendfile_cork.py
       - name: WordPress FastCGI integration with sanitizers
         run: python3 tests/test_wordpress_fastcgi.py
       - name: Stage 2 administration regression with sanitizers
