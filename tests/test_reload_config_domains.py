@@ -217,6 +217,41 @@ class ReloadDomains(unittest.TestCase):
                                "Reload did not switch FastCGI sockets")
         self.assertIsNone(self.proc.poll())
 
+    def test_many_successive_reload_handoffs_and_failed_candidate(self):
+        # More reloads than MAX_DRAINING_GENERATIONS ensures that completed
+        # generations are reaped and slots become available for reuse.
+        for name, body in (("site_a", "STABLE_A"), ("site_b", "STABLE_B")):
+            directory = self.root / name
+            directory.mkdir(mode=0o755)
+            (directory / "index.html").write_text(body)
+            (directory / "index.html").chmod(0o644)
+        self.config_write(workers=2, extra=(
+            "vhost=1\nvhost_map=example.test:site_a\n"))
+        self.start()
+        self.wait_body(b"STABLE_A")
+        self.wait_for_workers(2)
+
+        for generation in range(10):
+            name = "site_b" if generation % 2 == 0 else "site_a"
+            expected = b"STABLE_B" if generation % 2 == 0 else b"STABLE_A"
+            workers = 3 if generation % 2 == 0 else 2
+            self.config_write(workers=workers, extra=(
+                f"vhost=1\nvhost_map=example.test:{name}\n"))
+            self.reload()
+            self.wait_body(expected)
+            self.wait_for_workers(workers)
+            self.assertIn(expected, request(self.port))
+            self.assertEqual(int(self.pidfile.read_text().strip()), self.proc.pid)
+
+        # A syntactically invalid candidate must not evict the serving
+        # generation, consume a permanent drain slot or change the master.
+        self.config_write(workers=3, extra="log_format=invalid\n")
+        self.reload()
+        for _ in range(4):
+            self.assertIn(b"STABLE_A", request(self.port))
+        self.assertEqual(int(self.pidfile.read_text().strip()), self.proc.pid)
+        self.assertIsNone(self.proc.poll())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
