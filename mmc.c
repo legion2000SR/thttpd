@@ -66,9 +66,14 @@
 /* Only large hot static files retain a backing descriptor. Keep an
  * explicit bound so serving many distinct files cannot exhaust the
  * worker's available socket descriptors. */
-#define MMC_LARGE_FILE_BYTES THTTPD_SENDFILE_THRESHOLD
+static off_t backing_fd_threshold = THTTPD_SENDFILE_THRESHOLD;
 #define MMC_MAX_BACKING_FDS 32
 static int backing_fd_count = 0;
+
+void mmc_enable_medium_sendfile(void) {
+    if (backing_fd_threshold > THTTPD_MEDIUM_SENDFILE_THRESHOLD)
+        backing_fd_threshold = THTTPD_MEDIUM_SENDFILE_THRESHOLD;
+}
 #endif
 
 #ifndef MAX
@@ -300,7 +305,7 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
      * descriptor instead of reopening the pathname on every request.
      * The snapshot remains available for read fallback and safe lifetime. */
 #ifdef __linux__
-    if (m->size >= MMC_LARGE_FILE_BYTES &&
+    if (m->size >= backing_fd_threshold &&
         backing_fd_count < MMC_MAX_BACKING_FDS) {
         m->backing_fd = fd;
         ++backing_fd_count;

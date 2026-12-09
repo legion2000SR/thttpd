@@ -119,3 +119,38 @@ with one and four workers. The four-server comparison also includes pinned
 Lwan; winning one synthetic static workload does not establish the world's
 fastest web server. Compare body integrity, socket errors and memory as well
 as throughput before promoting any optimisation.
+
+## 64 KiB sendfile threshold experiment
+
+PR #63 introduced an adaptive 64 KiB Linux sendfile threshold for
+four or more workers. The subsequent load-gating experiment requires
+at least 16 active connections *within the current worker* before
+medium files (64 KiB to below 256 KiB) use sendfile, regardless of
+whether the response is keep-alive or connection-close. At lower loads,
+the existing combined mmap/writev path avoids splitting headers and
+body into separate syscalls. Files of 256 KiB and larger retain the
+original sendfile policy. One- to three-worker configurations, file
+verification and the 32-descriptor cap are unchanged.
+
+Reason for the additional gate: in one three-round same-runner test,
+four-worker 64 KiB keep-alive improved about 21% at 100 clients and
+25% at 500, while 30-client connection-close worsened about 5%.
+The new change targets that low-load regression. Repeat paired
+measurements against PR #63 before considering a merge.
+
+The `Paired 64 KiB sendfile threshold A/B` workflow compares it against
+the unchanged PR #62 build (256 KiB threshold) using 1/4 workers,
+close and keep-alive, 64 KiB and 1 MiB responses, and 30/100/500
+concurrent clients. Reproduce locally with:
+
+```sh
+python3 tests/test_sendfile_cork.py
+python3 tests/benchmark_wrk.py --baseline /path/to/pr62/thttpd \
+  --workers 4 --rounds 3 --duration 3 --payload-size 65536 1048576 \
+  --concurrency 30 100 500
+```
+
+The first adaptive revision regressed single-worker keep-alive at 100
+and 500 clients by 5.3% and 11.8%, respectively. The revised policy keeps
+the original single-worker path. Use repeated paired measurements against
+PR #62 to verify the regression is gone and the prefork tuning pays off.
