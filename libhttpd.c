@@ -68,6 +68,11 @@
 #endif
 #if defined(__linux__)
 #include <netinet/tcp.h>
+/* Disabled by default until paired throughput and latency results justify it.
+ * -DTHTTPD_DEFER_ACCEPT=1 enables the Linux experiment at build time. */
+#ifndef THTTPD_DEFER_ACCEPT
+#define THTTPD_DEFER_ACCEPT 0
+#endif
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #endif
@@ -478,6 +483,17 @@ static int initialize_listen_socket(httpd_sockaddr* saP) {
         (void) close(listen_fd);
         return -1;
     }
+
+    /* Optional Linux-only accept wakeup experiment. A failure must never
+     * prevent server startup; ordinary accept behaviour is the fallback. */
+#if defined(__linux__) && defined(TCP_DEFER_ACCEPT) && THTTPD_DEFER_ACCEPT
+    {
+        int timeout = 1;
+        if (setsockopt(listen_fd, IPPROTO_TCP, TCP_DEFER_ACCEPT,
+                       (char*)&timeout, sizeof(timeout)) < 0)
+            syslog(LOG_WARNING, "setsockopt TCP_DEFER_ACCEPT - %m");
+    }
+#endif
 
     /* Use accept filtering, if available. */
 #ifdef SO_ACCEPTFILTER

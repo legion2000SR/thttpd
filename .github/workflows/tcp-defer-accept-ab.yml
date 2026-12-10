@@ -1,0 +1,56 @@
+name: Paired optional TCP_DEFER_ACCEPT benchmark
+
+on:
+  pull_request:
+    paths:
+      - libhttpd.c
+      - '.github/workflows/tcp-defer-accept-ab.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install build and measurement tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3 nginx wrk
+      - name: Build unchanged master and opt-in candidate
+        run: |
+          set -euo pipefail
+          git worktree add /tmp/thttpd-defer-master origin/master
+          (cd /tmp/thttpd-defer-master && autoreconf -fiv && ./configure && make -j2)
+          autoreconf -fiv
+          CFLAGS="-O2 -DTHTTPD_DEFER_ACCEPT=1" ./configure
+          make -j2
+      - name: Verify HTTP framing and persistent requests
+        run: |
+          set -euo pipefail
+          python3 tests/test_http_regression.py
+          python3 tests/test_keepalive.py
+      - name: Paired four-worker closed connections
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-defer-master/thttpd \
+            --workers 4 --rounds 2 --duration 3 \
+            --concurrency 30 100 500 --payload-size 4096 65536 1048576 \
+            | tee defer-accept-close.jsonl
+      - name: Paired four-worker keep-alive connections
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_wrk.py --baseline /tmp/thttpd-defer-master/thttpd \
+            --workers 4 --rounds 2 --duration 3 --keepalive \
+            --concurrency 30 100 500 --payload-size 4096 65536 1048576 \
+            | tee defer-accept-keepalive.jsonl
+      - name: Archive results and socket error counts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcp-defer-accept-paired
+          path: |
+            defer-accept-close.jsonl
+            defer-accept-keepalive.jsonl
