@@ -66,6 +66,32 @@ changes remain in their own section.
     security policy, repeated handovers and rejected candidate rollback.
   - Run integration tests under GCC, Clang, sanitizers and PHP/WordPress CI.
 
+2026-12-09  Hardened static-only systemd deployment (merged PR #56)
+  - Add opt-in systemd syscall denylist for unnecessary mount, reboot,
+    swap, raw-I/O, kernel-module, debugging and obsolete syscall families.
+  - Restrict namespace creation and hide unrelated processes with
+    RestrictNamespaces=yes and ProtectProc=invisible.
+  - Expand systemd smoke tests to inspect effective sandbox settings,
+    HTTP startup, GET and shutdown behaviour.
+  - Document service-wide hardening and limitations. This does not
+    provide OpenSSH-equivalent per-worker privilege separation.
+  - Build/regression, framing fuzzing and WordPress/MariaDB CI passed.
+
+2026-12-08  Supplementary-group privilege hardening (merged PR #55)
+  - Clear supplementary groups with setgroups(0, NULL) before dropping
+    root privileges; abort startup if this operation fails.
+  - Prevent accidental access through inherited supplementary memberships.
+    Deployments relying on group access may require permission updates.
+  - Preserve existing chroot, UID/GID dropping and Linux no-new-privileges
+    controls; this is not a complete privileged-monitor redesign.
+  - Build/regression, framing fuzzing and WordPress/MariaDB CI passed.
+
+2026-12-08  Installation and configuration manual (merged PR #54)
+  - Reorganise README into a full guide to installation, configuration,
+    security, CGI/PHP-FPM/WordPress, virtual hosting, reload and diagnostics.
+  - Clarify current privilege isolation and distinguish implemented
+    controls from ideas for future development; retain 2.26-L2K version.
+
 2026-12-07  WordPress and PHP-FPM integration (merged PR #50)
   - Add opt-in WordPress pretty-permalink fallback to current-vhost index.php;
     existing files, scripts and hidden paths retain normal handling.
