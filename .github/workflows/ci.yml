@@ -54,6 +54,8 @@ jobs:
         run: python3 tests/test_http_regression.py
       - name: HTTP/1.1 keep-alive integration
         run: python3 tests/test_keepalive.py
+      - name: Concurrent HTTP/1.1 integration
+        run: python3 tests/test_http11_concurrency.py
       - name: TCP cork large sendfile regression
         run: python3 tests/test_sendfile_cork.py
       - name: WordPress FastCGI integration (mock backend)

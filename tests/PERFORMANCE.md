@@ -21,6 +21,23 @@ The GitHub CI workflow also compiles and runs
 `tests/test_fdwatch_epoll.c` directly to verify more than 1024
 simultaneous ready events and safe descriptor reuse.
 
+## Parallel HTTP/1.1 regression coverage
+
+`python3 tests/test_http11_concurrency.py` opens 96 persistent sessions and
+192 short-lived sessions against a two-worker daemon (up to 48 simultaneous
+clients), checking every HTTP framing header and full 4 KiB response body.
+The test now runs with GCC, Clang, and the sanitizer build in CI.
+
+The paired HTTP/1.1 benchmark compiles the candidate and current master on
+the **same runner**, alternates order for five rounds and validates response
+bodies with keep-alive and close requests at 4 and 16 KiB. It is a
+reproducibility check, not proof that either code version is universally faster.
+
+```sh
+python3 tests/benchmark_http11.py --baseline /path/to/master/thttpd \
+  --candidate ./thttpd --rounds 5 --requests 1600
+```
+
 ## Multiworker listener contention (Linux)
 
 With `workers=2` or more, each worker owns an independent epoll instance but
