@@ -1,0 +1,64 @@
+name: Publish thttpd 2.26-L2K 2026-12-10
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/releases/thttpd-2.26-L2K-2026-12-10.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: thttpd-2.26-L2K-2026-12-10-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'legion2000SR/thttpd' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out exact release commit
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3
+
+      - name: Build and verify release source
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          ./configure
+          make -j2
+          ./thttpd -V
+          python3 tests/test_sendfile_cork.py
+
+      - name: Publish dated source release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v2.26-L2K-2026.12.10
+          NOTES_FILE: .github/releases/thttpd-2.26-L2K-2026-12-10.md
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; refusing to overwrite it."
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            echo "::error::Tag $TAG already exists; refusing to change it."
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "thttpd 2.26-L2K — 2026-12-10" \
+            --notes-file "$NOTES_FILE" \
+            --latest
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json url,tagName,isDraft,isPrerelease,targetCommitish
