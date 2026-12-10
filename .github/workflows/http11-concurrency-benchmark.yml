@@ -1,0 +1,44 @@
+name: Paired HTTP/1.1 concurrency benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'thttpd.c'
+      - 'tests/benchmark_http11.py'
+      - 'tests/test_http11_concurrency.py'
+      - '.github/workflows/http11-concurrency-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install build requirements
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin python3
+      - name: Build current master baseline and candidate
+        run: |
+          set -euo pipefail
+          git worktree add /tmp/thttpd-http11-master origin/master
+          (cd /tmp/thttpd-http11-master && autoreconf -fiv && ./configure && make -j2)
+          autoreconf -fiv
+          ./configure
+          make -j2
+      - name: Run alternating paired HTTP/1.1 benchmarks
+        run: |
+          set -euo pipefail
+          python3 tests/benchmark_http11.py \
+            --baseline /tmp/thttpd-http11-master/thttpd --candidate "$PWD/thttpd" \
+            --rounds 5 --requests 1600 \
+            --concurrency 1 32 128 --payload-sizes 4096 16384 |
+            tee http11-comparison.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: http11-paired-comparison
+          path: http11-comparison.jsonl
