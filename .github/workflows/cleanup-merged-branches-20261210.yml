@@ -1,0 +1,74 @@
+name: One-time merged PR branch cleanup
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/maintenance/cleanup-merged-branches-20261210.trigger'
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  cleanup:
+    if: github.repository == 'legion2000SR/thttpd' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out and fetch all branch tips
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Remove only safely merged, closed PR heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
+          gh pr list --repo "$GITHUB_REPOSITORY" --state merged --limit 1000 --json headRefName --jq '.[].headRefName' | sort -u > merged-pr-heads.txt
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json headRefName --jq '.[].headRefName' | sort -u > open-pr-heads.txt
+          removed=0
+          failed=0
+          preserved=0
+          while IFS= read -r ref; do
+            [[ "$ref" == origin/* ]] || continue
+            branch="${ref#origin/}"
+            [[ "$branch" != master && "$branch" != HEAD ]] || continue
+            if [[ "$branch" == release/* || "$branch" == hotfix/* || "$branch" == support/* ]]; then
+              echo "PRESERVE protected-name: $branch"
+              preserved=$((preserved + 1))
+              continue
+            fi
+            if ! grep -Fxq -- "$branch" merged-pr-heads.txt; then
+              echo "PRESERVE not merged PR head: $branch"
+              preserved=$((preserved + 1))
+              continue
+            fi
+            if grep -Fxq -- "$branch" open-pr-heads.txt; then
+              echo "PRESERVE open PR: $branch"
+              preserved=$((preserved + 1))
+              continue
+            fi
+            local_sha="$(git rev-parse "refs/remotes/origin/$branch")"
+            if ! git merge-base --is-ancestor "$local_sha" refs/remotes/origin/master; then
+              echo "PRESERVE unique commits not in master: $branch"
+              preserved=$((preserved + 1))
+              continue
+            fi
+            current_sha="$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+            if [[ "$current_sha" != "$local_sha" ]]; then
+              echo "PRESERVE branch changed since fetch: $branch"
+              preserved=$((preserved + 1))
+              continue
+            fi
+            if gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch" >/dev/null; then
+              echo "REMOVED fully merged: $branch ($local_sha)"
+              removed=$((removed + 1))
+            else
+              echo "::warning::Could not remove protected or restricted branch $branch"
+              failed=$((failed + 1))
+            fi
+          done < <(git for-each-ref --format='%(refname:short)' refs/remotes/origin)
+          echo "BRANCH_CLEANUP removed=$removed preserved=$preserved failed=$failed"
