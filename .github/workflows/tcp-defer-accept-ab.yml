@@ -1,6 +1,9 @@
 name: Paired optional TCP_DEFER_ACCEPT benchmark
 
 on:
+  push:
+    branches:
+      - perf/linux-deferred-accept-20261207
   pull_request:
     paths:
       - libhttpd.c
