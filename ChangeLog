@@ -5,49 +5,59 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
-2026-12-09  Per-worker load gate for 64 KiB sendfile (experimental)
-  - Retain the mmap/writev fast path for medium files when fewer than 16
-    connections are active in a four-or-more-worker process.
-  - Avoid low-load short-connection regressions without removing the
-    measured high-concurrency sendfile benefit; paired CI validation
-    against the previous experimental branch is required.
-  - Do not merge to master until correctness and sustained speed tests pass.
+2026-12-10  Performance merge record and changelog reconciliation
+  - Document the completed PR #61-#64 optimisation stack, merged into
+    master on 2026-12-09 (final merge commit 927986c1fde3).
+  - Confirm successful PR #64 CI: GCC/Clang, sanitizers, HTTP framing
+    fuzzing, PHP-FPM/WordPress/MariaDB integration, and paired benchmarks.
+  - Four-server 4 KiB / 64 KiB / 1 MiB tests against Nginx, Apache and
+    pinned Lwan completed. Results depend on payload, connection mode and
+    concurrency; do not infer universal performance leadership.
+  - Paired 4-worker 64 KiB close-mode median RPS versus PR #63:
+    +1.42% at 30, +0.92% at 100 and +0.54% at 500 connections.
+    These small measured changes may be sensitive to runner variability.
 
-2026-12-09  64 KiB Linux sendfile threshold experiment (PR #63)
-  - Keep the original 256 KiB crossover and descriptor policy with fewer
-    than four workers. Enable pinned, fstat-verified 64 KiB sendfile() only
-    for qualifying prefork requests after the single-worker regression.
-  - Preserve mmap/writev() fallback and the 32 backing-fd cap.
-  - Add exact 64 KiB and 65535-byte integrity/concurrency tests.
-  - Compare to PR #62, Nginx, Apache and pinned Lwan; do not
-    promote until results justify the change.
+2026-12-09  Adaptive medium-file load gate (merged PR #64)
+  - Use verified sendfile() for 64 KiB to below 256 KiB static files
+    only with at least four workers and 16 or more active connections
+    in the current worker, regardless of HTTP connection mode.
+  - Preserve the single mmap/writev() headers-and-body fast path at
+    lower worker load, limiting short-connection performance regressions.
+  - Preserve the >=256 KiB sendfile() policy, fstat identity checks,
+    safe mmap fallback, and 32 cached backing-descriptor limit.
 
-2026-12-09  HTTP/1.1 persistent header reuse (experimental)
-  - Extend the existing stat-validated 200 OK header cache to eligible
-    keep-alive responses, keyed by Connection mode; preserve close replies.
-  - Recheck file dev, inode, size, mtime and ctime on every request; keep
-    range, error, encoded and dynamic responses outside this cache.
-  - Add socket regressions for mixed modes and same-second file changes.
-  - Pair against PR #61 with one and four workers, and run four-server
-    comparisons against Nginx, Apache and pinned Lwan before merging.
+2026-12-09  64 KiB Linux sendfile policy (merged PR #63)
+  - Introduce a workload-aware sendfile crossover for medium-sized
+    static responses; retain the existing 256 KiB large-file path.
+  - Keep per-request validated descriptors and the mmap/writev fallback,
+    and cover exact 65535/65536-byte GET/HEAD boundaries under concurrency.
+  - PR #64 refines the activation condition after paired tests showed
+    that unconditional medium-file sendfile can hurt some workloads.
 
-2026-12-09  Linux prefork EPOLLEXCLUSIVE listener experiment (PR #61)
-  - For four or more workers, register shared listening sockets with
-    EPOLLEXCLUSIVE when the Linux kernel supports it. One- and two-worker
-    configurations retain the normal epoll listener to avoid regressions.
-  - Explicitly distinguish listeners from client fds; keep normal epoll
-    client interest transitions and fall back safely on older kernels.
-  - Add paired master-vs-candidate two- and four-worker throughput CI,
-    with matched Nginx worker counts and unchanged request framing.
+2026-12-09  HTTP/1.1 keep-alive response header reuse (merged PR #62)
+  - Cache eligible static 200 OK response headers for persistent requests,
+    with connection mode in the cache key and current Date revalidation.
+  - Revalidate file permissions, device, inode, size, mtime and ctime;
+    never reuse cached headers for CGI/PHP, errors, ranges or negotiated
+    responses. Add socket tests for mixed connection modes and file edits.
+  - Paired CI against PR #61 measured keep-alive throughput improvements
+    for some 4 KiB and 16 KiB workloads; other workloads vary.
 
-2026-12-09  TCP_CORK / TCP_NODELAY sendfile optimisation (experimental PR)
-  - Avoid per-response TCP_NODELAY toggles where the Linux listener already
-    supplies NODELAY and TCP_CORK groups sendfile headers and body.
-  - Keep uncork handling on all close and persistent-connection paths.
-  - Add large-file multiworker/keep-alive integrity regression tests.
-  - Merge only after paired throughput and syscall-profile validation.
+2026-12-09  Linux prefork EPOLLEXCLUSIVE listeners (merged PR #61)
+  - Register shared listening sockets with EPOLLEXCLUSIVE for four or
+    more workers when supported, reducing redundant accept wakeups.
+    One/two-worker configurations retain the original epoll path.
+  - Maintain fallback on older kernels and normal client fd handling.
+  - Paired multiworker benchmarks and HTTP framing tests completed.
 
-2026-12-09  Full native reload safety and integration validation (PR #59)
+2026-12-09  Linux TCP_CORK / TCP_NODELAY sendfile tuning (merged PR #61)
+  - Avoid unnecessary TCP_NODELAY toggles on sockets inheriting the
+    listener setting while TCP_CORK coalesces sendfile headers and body.
+  - Preserve uncork handling on completion, error and keep-alive reuse.
+  - Verify large-file body integrity and benchmark per-request syscall
+    reductions without asserting that every workload gets faster.
+
+2026-12-09  Full native reload safety and integration validation (merged PR #59)
   - Retire old prefork supervisors' listener descriptors before worker drain
     to prevent SO_REUSEPORT sockets queuing connections without acceptors.
   - Bound old generation drain time to 120 seconds, reclaiming stalled
@@ -56,7 +66,7 @@ changes remain in their own section.
     security policy, repeated handovers and rejected candidate rollback.
   - Run integration tests under GCC, Clang, sanitizers and PHP/WordPress CI.
 
-2026-12-07  WordPress and PHP-FPM integration (development PR)
+2026-12-07  WordPress and PHP-FPM integration (merged PR #50)
   - Add opt-in WordPress pretty-permalink fallback to current-vhost index.php;
     existing files, scripts and hidden paths retain normal handling.
   - Correct CGI FastCGI REQUEST_URI, SCRIPT_NAME, DOCUMENT_ROOT and
@@ -67,7 +77,9 @@ changes remain in their own section.
     application-status failures before forwarding an otherwise valid reply.
   - Block PHP execution from WordPress upload and cache directories.
   - Add real HTTP/FastCGI integration tests and sanitizer/CI coverage.
-  - Full WordPress+database deployment validation remains outstanding.
+  - Full WordPress 7.1.5 installation against MariaDB and PHP-FPM passed
+    10/10 integration checks in CI; real-world deployments still require
+    application-specific hardening and testing.
 
 2026-12-07  Experimental native HTTP/1.1 keep-alive
   - Reuse nonblocking static GET/HEAD connections with independent request
