@@ -442,7 +442,10 @@ static volatile int got_hup, got_usr1, watchdog_flag;
 
 /* Forwards. */
 static void parse_args(int argc, char** argv);
-static void usage(void);
+static void cli_print_help(FILE *out);
+static void cli_error(const char *description, const char *argument);
+static int cli_has_value(const char *arg);
+static int cli_is_switch(const char *arg);
 static void read_config(char* filename);
 static void load_default_config(void);
 static void validate_config(void);
@@ -781,6 +784,17 @@ int main(int argc, char** argv) {
             return 1;
         }
         return thttpd_signal_reload();
+    }
+
+    /* Help and version must work without a config file or daemon re-exec. */
+    if (argc == 2 &&
+        (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-?") == 0)) {
+        cli_print_help(stdout);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "-V") == 0) {
+        printf("%s\n", SERVER_SOFTWARE);
+        return 0;
     }
 
     /* Configuration checks do not need writable process titles.
@@ -1648,15 +1662,30 @@ static void parse_args(int argc, char** argv) {
     do_vhost = THTTPD_DEFAULT_VHOST;
     cgi_pattern = THTTPD_DEFAULT_CGI_PATTERN;
     cgi_limit = THTTPD_DEFAULT_CGI_LIMIT;
-    /* Load configuration first, regardless of where -C occurs.
-     * All command-line switches consistently override file settings. */
+    /* Diagnose CLI mistakes before trying to load a missing config.
+     * Skip option values in this preflight (a hostname could be "-?").
+     * CLI options still override config values in the second pass. */
     {
         int i;
         const char *explicit_config = (const char*) 0;
         for (i = 1; i < argc; ++i) {
-            if (strcmp(argv[i], "-C") == 0) {
-                if (i + 1 >= argc) usage();
-                explicit_config = argv[++i];
+            const char *arg = argv[i];
+            if (strcmp(arg, "--help") == 0 || strcmp(arg, "-?") == 0) {
+                cli_print_help(stdout);
+                exit(0);
+            }
+            if (strcmp(arg, "-V") == 0) {
+                printf("%s\n", SERVER_SOFTWARE);
+                exit(0);
+            }
+            if (cli_has_value(arg)) {
+                if (i + 1 >= argc)
+                    cli_error("missing value for option", arg);
+                if (strcmp(arg, "-C") == 0) explicit_config = argv[i + 1];
+                ++i;
+            } else if (!cli_is_switch(arg)) {
+                cli_error(arg[0] == '-' ? "unknown option" :
+                          "unexpected argument", arg);
             }
         }
         if (explicit_config) read_config((char*)explicit_config);
@@ -1749,11 +1778,11 @@ static void parse_args(int argc, char** argv) {
         } else if (strcmp(argv[argn], "-D") == 0)
             debug = 1;
         else
-            usage();
+            cli_error("unknown option", argv[argn]);
         ++argn;
     }
     if (argn != argc)
-        usage();
+        cli_error("unexpected argument", argv[argn]);
     validate_config();
 }
 
@@ -1784,15 +1813,114 @@ static void validate_config(void) {
 #endif
 }
 
-static void usage(void) {
-    (void) fprintf(stderr,
-            "usage:  %s [-C configfile] [-p port] [-A ipv4|ipv6|both] [-W workers] [-d dir] [-r|-nor]"
-            " [-dd data_dir] [-s|-nos] [-v|-nov] [-g|-nog] [-u user]"
-            " [-c cgipat] [-t throttles] [-h host] [-l logfile] [-i pidfile]"
-            " [-T charset] [-P P3P] [-M maxage] [--check-config] [-V] [-D]\n"
-            "       %s -s reload\n",
-            argv0, argv0);
+/* Keep help independent of the config file and of daemon process startup. */
+static int cli_color_enabled(FILE *out)
+{
+    const char *term = getenv("TERM");
+    const char *disabled = getenv("NO_COLOR");
+    return isatty(fileno(out)) &&
+           (!disabled || !*disabled) &&
+           term && *term && strcmp(term, "dumb") != 0;
+}
+
+static void cli_heading(FILE *out, const char *title, int color)
+{
+    fprintf(out, "\n%s%s%s\n", color ? "\033[1;32m" : "",
+            title, color ? "\033[0m" : "");
+}
+
+static void cli_print_help(FILE *out)
+{
+    int color = cli_color_enabled(out);
+    fprintf(out, "%s%s%s\n",
+            color ? "\033[1;32m" : "", SERVER_SOFTWARE,
+            color ? "\033[0m" : "");
+    fputs("Lightweight, secure HTTP server\n", out);
+
+    cli_heading(out, "USAGE", color);
+    fputs("  thttpd [options]\n"
+          "  thttpd -s reload\n", out);
+
+    cli_heading(out, "GENERAL", color);
+    fputs("  --help, -?            Show this help and exit\n"
+          "  -V                    Show version and exit\n"
+          "  --check-config        Validate configuration and exit\n"
+          "  -C <file>             Load configuration file\n"
+          "  -D                    Run in foreground (no daemonise)\n", out);
+
+    cli_heading(out, "SERVER", color);
+    fputs("  -p <port>             Listening port (1-65535)\n"
+          "  -A <protocol>         ipv4, ipv6 or both\n"
+          "  -h <hostname>         Bind hostname/address\n"
+          "  -d <directory>        Website document root\n"
+          "  -dd <directory>       Data directory\n"
+          "  -W <number>           Worker processes (1-64)\n", out);
+
+    cli_heading(out, "SECURITY", color);
+    fputs("  -u <user>             Run as specified user\n"
+          "  -r / -nor             Enable/disable chroot\n"
+          "  -s / -nos             Enable/disable symlink checks\n"
+          "  -g / -nog             Enable/disable global password file\n", out);
+
+    cli_heading(out, "FEATURES", color);
+    fputs("  -v / -nov             Enable/disable virtual hosting\n"
+          "  -c <pattern>          CGI URL pattern\n"
+          "  -t <file>             Throttling configuration\n", out);
+
+    cli_heading(out, "LOGGING AND PROCESS", color);
+    fputs("  -l <file>             Access log file\n"
+          "  -i <file>             PID file\n", out);
+
+    cli_heading(out, "HTTP HEADERS", color);
+    fputs("  -T <charset>          Default character encoding\n"
+          "  -P <policy>           P3P policy\n"
+          "  -M <seconds>          Cache maximum age\n", out);
+
+    cli_heading(out, "DAEMON CONTROL", color);
+    fputs("  -s reload             Reload complete daemon configuration\n", out);
+
+    cli_heading(out, "EXAMPLES", color);
+    fputs("  thttpd -C /etc/thttpd/thttpd.conf\n"
+          "  thttpd -C ./thttpd.conf -D\n"
+          "  thttpd --check-config\n"
+          "  thttpd -s reload\n", out);
+
+    cli_heading(out, "MORE INFORMATION", color);
+    fputs("  Documentation: README.md\n"
+          "  Changes:       ChangeLog\n"
+          "  Source:        github.com/legion2000SR/thttpd\n", out);
+}
+
+static void cli_error(const char *description, const char *argument)
+{
+    fprintf(stderr, "thttpd: error: %s '%s'\n"
+            "Run 'thttpd --help' for available options.\n",
+            description, argument);
     exit(1);
+}
+
+static int cli_has_value(const char *arg)
+{
+    static const char *options[] = {
+        "-C", "-p", "-A", "-W", "-d", "-dd", "-u", "-c",
+        "-t", "-h", "-l", "-i", "-T", "-P", "-M"
+    };
+    size_t i;
+    for (i = 0; i < sizeof(options)/sizeof(options[0]); ++i)
+        if (strcmp(arg, options[i]) == 0) return 1;
+    return 0;
+}
+
+static int cli_is_switch(const char *arg)
+{
+    static const char *options[] = {
+        "-r", "-nor", "-s", "-nos", "-v", "-nov", "-g",
+        "-nog", "-D", "--check-config"
+    };
+    size_t i;
+    for (i = 0; i < sizeof(options)/sizeof(options[0]); ++i)
+        if (strcmp(arg, options[i]) == 0) return 1;
+    return 0;
 }
 
 static void load_default_config(void) {
