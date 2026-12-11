@@ -41,6 +41,14 @@ If a source checkout lacks generated build files, inspect and run `./bootstrap.s
 
 ## 2. Quick start
 
+For the complete command-line reference, run `./thttpd --help` or
+`./thttpd -?`. Help and `-V` work even without a configuration file.
+The default help output is plain ASCII text; when connected to a capable
+terminal it uses green section headings. Set `NO_COLOR=1` to disable colour.
+Unrecognised options report the offending argument and suggest `--help`.
+The existing `-h <hostname>` binding option is unchanged.
+
+
 The repository includes a black-background, white-text [index.html](index.html) welcome page. Use a dedicated, read-only document root and a non-root account for the simplest local test:
 
 ```sh

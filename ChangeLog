@@ -5,6 +5,14 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-11  Terminal help and actionable CLI diagnostics
+  - Add --help and -? as successful, configuration-independent commands.
+  - Group all existing CLI options in readable, optional ANSI-coloured help;
+    automatically disable colour when redirected, TERM=dumb or NO_COLOR.
+  - Report unknown options, unexpected arguments and missing values by name,
+    keeping -h for hostname and -s reload for daemon control.
+  - Make -V work without loading config and test normal/TTY help output.
+
 2026-12-10  Performance merge record and changelog reconciliation
   - Document the completed PR #61-#64 optimisation stack, merged into
     master on 2026-12-09 (final merge commit 927986c1fde3).
