@@ -444,6 +444,8 @@ static volatile int got_hup, got_usr1, watchdog_flag;
 static void parse_args(int argc, char** argv);
 static void cli_print_help(FILE *out);
 static void cli_error(const char *description, const char *argument);
+static int cli_has_value(const char *arg);
+static int cli_is_switch(const char *arg);
 static void read_config(char* filename);
 static void load_default_config(void);
 static void validate_config(void);
