@@ -360,6 +360,7 @@ Some settings require a **rebuild**, not a configuration reload:
 | --- | --- | --- |
 | `THTTPD_INHERIT_NODELAY` | 1 on Linux, 0 elsewhere | Inherit listener TCP_NODELAY. |
 | `THTTPD_EPOLL_MAX_EVENTS` | 1024 | Max epoll events per batch. |
+| `THTTPD_DEFER_ACCEPT` | 0 (Linux) | Experimental TCP_DEFER_ACCEPT=1s listener hint; opt in only after latency testing. |
 | `THTTPD_HOT_HEADER_SLOTS` | 16 | Static header-cache entries (1–256). |
 | `THTTPD_SENDFILE_THRESHOLD` | 256 KiB | Linux sendfile crossover. |
 

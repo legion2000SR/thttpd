@@ -22,7 +22,8 @@ permissions:
 
 jobs:
   profile:
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 runner images lacked build-essential/libtool-bin packages.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6

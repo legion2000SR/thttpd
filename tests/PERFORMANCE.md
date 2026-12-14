@@ -40,6 +40,28 @@ python3 tests/benchmark_http11.py --baseline /path/to/master/thttpd \
 These benchmark results measure a limited synthetic workload, not general
 production capacity or proof of a particular speed ranking.
 
+## Optional Linux TCP_DEFER_ACCEPT experiment
+
+The default build does **not** enable TCP_DEFER_ACCEPT. On Linux only,
+`CFLAGS='-O2 -g -DTHTTPD_DEFER_ACCEPT=1' ./configure && make -j2`
+enables a best-effort 1-second deferred-accept socket option. If the kernel
+rejects the option, the listener retains ordinary accept semantics and logs
+a warning. This option affects when an established connection is passed to
+the HTTP application; it does not change HTTP request parsing.
+
+The `Paired optional TCP_DEFER_ACCEPT benchmark` workflow builds the current
+`master` baseline and experimental branch with matching optimisation flags,
+checks framing, keep-alive and concurrent requests, and traces actual
+`setsockopt(TCP_DEFER_ACCEPT)` success on the runner. It records five
+three-second rounds each for Connection: close and keep-alive, with
+30/100/500 clients and 4 KiB/64 KiB/1 MiB payloads.
+
+Assess paired median throughput, socket errors, and **connection-establishment
+latency** before enabling this for users. The current wrk harness measures
+throughput and socket errors, not application accept latency. A few-percent
+improvement from short hosted-runner samples does not establish consistent
+production benefit. The option stays disabled by default.
+
 ## Multiworker listener contention (Linux)
 
 With `workers=2` or more, each worker owns an independent epoll instance but
