@@ -68,6 +68,8 @@ jobs:
         run: python3 tests/test_stage1_security.py
       - name: Stage 1 configuration diagnostics
         run: python3 tests/test_stage1_config.py
+      - name: CLI help and diagnostics
+        run: python3 tests/test_cli_help.py
       - name: IPv6 loopback
         run: python3 tests/test_ipv6_loopback.py
       - name: Log rotation
@@ -174,6 +176,8 @@ jobs:
         run: python3 tests/test_stage1_security.py
       - name: Stage 1 configuration diagnostics with sanitizers
         run: python3 tests/test_stage1_config.py
+      - name: CLI help and diagnostics with sanitizers
+        run: python3 tests/test_cli_help.py
       - name: IPv6 loopback with sanitizers
         run: python3 tests/test_ipv6_loopback.py
       - name: Log rotation with sanitizers
