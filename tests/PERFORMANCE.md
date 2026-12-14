@@ -40,7 +40,7 @@ python3 tests/benchmark_http11.py --baseline /path/to/master/thttpd \
 These benchmark results measure a limited synthetic workload, not general
 production capacity or proof of a particular speed ranking.
 
-## Optional Linux TCP_DEFER_ACCEPT experiment (draft)
+## Optional Linux TCP_DEFER_ACCEPT experiment
 
 The default build does **not** enable TCP_DEFER_ACCEPT. On Linux only,
 `CFLAGS='-O2 -g -DTHTTPD_DEFER_ACCEPT=1' ./configure && make -j2`
