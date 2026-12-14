@@ -5,8 +5,9 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
-2026-12-14  Draft TCP_DEFER_ACCEPT evaluation (PR #41, not merged)
-  - Rebase opt-in Linux listener experiment on latest master; default remains 0.
+2026-12-14  Optional TCP_DEFER_ACCEPT evaluation (PR #41)
+  - Integrate opt-in Linux listener experiment with current master;
+    THTTPD_DEFER_ACCEPT stays disabled by default.
   - Compare baseline and candidate under equal compiler optimisation flags,
     validate successful setsockopt by tracing and repeat each wrk case five times.
   - Pin syscall profiling CI to Ubuntu 24.04 after Ubuntu 26.04 image
