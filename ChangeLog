@@ -5,6 +5,14 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-14  Draft TCP_DEFER_ACCEPT evaluation (PR #41, not merged)
+  - Rebase opt-in Linux listener experiment on latest master; default remains 0.
+  - Compare baseline and candidate under equal compiler optimisation flags,
+    validate successful setsockopt by tracing and repeat each wrk case five times.
+  - Pin syscall profiling CI to Ubuntu 24.04 after Ubuntu 26.04 image
+    package repositories failed to provide build-essential/libtool-bin.
+  - Document throughput methodology and outstanding connection-latency risk.
+
 2026-12-11  Terminal help and actionable CLI diagnostics
   - Add --help and -? as successful, configuration-independent commands.
   - Group all existing CLI options in readable, optional ANSI-coloured help;
