@@ -5,6 +5,11 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-14  Document merged opt-in TCP_DEFER_ACCEPT in the manual
+  - Expand README build, revert, runtime verification and restart instructions.
+  - Clarify Linux-only fallback, kernel timeout semantics, performance caveats
+    and the default-off policy; align tests/PERFORMANCE.md with merged status.
+
 2026-12-14  Optional TCP_DEFER_ACCEPT evaluation (PR #41)
   - Integrate opt-in Linux listener experiment with current master;
     THTTPD_DEFER_ACCEPT stays disabled by default.

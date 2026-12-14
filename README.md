@@ -360,11 +360,48 @@ Some settings require a **rebuild**, not a configuration reload:
 | --- | --- | --- |
 | `THTTPD_INHERIT_NODELAY` | 1 on Linux, 0 elsewhere | Inherit listener TCP_NODELAY. |
 | `THTTPD_EPOLL_MAX_EVENTS` | 1024 | Max epoll events per batch. |
-| `THTTPD_DEFER_ACCEPT` | 0 (Linux) | Experimental TCP_DEFER_ACCEPT=1s listener hint; opt in only after latency testing. |
+| `THTTPD_DEFER_ACCEPT` | `0` (Linux) | Optional Linux `TCP_DEFER_ACCEPT` listener behaviour; `1` opts in at build time (1-second kernel setting). Disabled by default. |
 | `THTTPD_HOT_HEADER_SLOTS` | 16 | Static header-cache entries (1–256). |
 | `THTTPD_SENDFILE_THRESHOLD` | 256 KiB | Linux sendfile crossover. |
 
 Example: `CPPFLAGS='-DTHTTPD_HOT_HEADER_SLOTS=32' ./configure && make -j"$(nproc)"`. Other build flags and upstream feature switches live in `runtime_settings.h`, `thttpd_settings.h`, `config.h` and `./configure --help`.
+
+### Optional Linux TCP_DEFER_ACCEPT (merged in PR #41)
+
+`TCP_DEFER_ACCEPT` is included in **thttpd 2.26-L2K**, but is **off in normal builds**. When enabled, thttpd asks Linux to defer waking an accepting listener until incoming connection data is available (subject to the kernel's timeout behaviour). This can reduce wakeups for new connections that send HTTP requests immediately. It does **not** alter the HTTP protocol or provide DDoS protection.
+
+The listener uses `setsockopt(IPPROTO_TCP, TCP_DEFER_ACCEPT)` with a value of **1 second**. The implementation is Linux-only. If Linux rejects the socket option at runtime, thttpd logs a warning and continues with ordinary accept behaviour; it does not prevent startup. On non-Linux systems the option is not applied.
+
+To explicitly **enable** it, rebuild from the source tree:
+
+```sh
+cd /path/to/thttpd
+CFLAGS='-O2 -g -DTHTTPD_DEFER_ACCEPT=1' ./configure
+make -j"$(nproc)"
+./thttpd -C ./thttpd.conf --check-config
+```
+
+To restore the **normal default**, rebuild without the flag:
+
+```sh
+./configure
+make -j"$(nproc)"
+```
+
+If an existing build directory was configured with custom `CFLAGS`, reset or replace them explicitly before rebuilding (for example, `CFLAGS='-O2 -g -DTHTTPD_DEFER_ACCEPT=0' ./configure`). Make sure the service uses the newly built/installed executable. **Restart** the service using your normal deployment procedure; `thttpd -s reload` cannot change a compile-time option.
+
+To verify the kernel accepts the option, use a **separate test instance** or the opt-in benchmark workflow; for example, after compiling with the flag and installing `strace`:
+
+```sh
+strace -f -e trace=setsockopt -o /tmp/thttpd-defer.trace \
+  python3 tests/test_keepalive.py
+grep 'TCP_DEFER_ACCEPT' /tmp/thttpd-defer.trace
+```
+
+Look for a successful `setsockopt(... TCP_DEFER_ACCEPT ...) = 0` result. A successful build alone does not establish that the running kernel activated the option. Do not start a second daemon on your production listening port merely to run this check.
+
+**Performance caution:** Previous short paired benchmarks showed promising gains for small, short-lived HTTP connections, but keep-alive results were mixed and connection-establishment latency has not been fully characterised. In particular, deferring acceptance of idle connections may be unsuitable for protocols expecting the **server to send first**. We therefore keep this opt-in and **do not recommend enabling it universally**. See [tests/PERFORMANCE.md](tests/PERFORMANCE.md) and [merged PR #41](https://github.com/legion2000SR/thttpd/pull/41) for methodology and tests.
+
 
 See [tests/PERFORMANCE.md](tests/PERFORMANCE.md) for paired Nginx/Apache/Lwan comparisons, benchmark scripts, workload caveats and repeatable methodology. Published CI benchmarks are workload-specific; do not assume a universal performance winner.
 

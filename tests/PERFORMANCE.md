@@ -49,8 +49,8 @@ rejects the option, the listener retains ordinary accept semantics and logs
 a warning. This option affects when an established connection is passed to
 the HTTP application; it does not change HTTP request parsing.
 
-The `Paired optional TCP_DEFER_ACCEPT benchmark` workflow builds the current
-`master` baseline and experimental branch with matching optimisation flags,
+The `Paired optional TCP_DEFER_ACCEPT benchmark` workflow builds the
+normal-default master baseline and an opt-in candidate with matching optimisation flags,
 checks framing, keep-alive and concurrent requests, and traces actual
 `setsockopt(TCP_DEFER_ACCEPT)` success on the runner. It records five
 three-second rounds each for Connection: close and keep-alive, with
@@ -60,7 +60,12 @@ Assess paired median throughput, socket errors, and **connection-establishment
 latency** before enabling this for users. The current wrk harness measures
 throughput and socket errors, not application accept latency. A few-percent
 improvement from short hosted-runner samples does not establish consistent
-production benefit. The option stays disabled by default.
+production benefit. The option is merged into master but remains disabled by default. Build with
+`CFLAGS='-O2 -g -DTHTTPD_DEFER_ACCEPT=1' ./configure && make -j2` only when
+explicitly testing; install/restart the newly built daemon and confirm the
+option was set by the kernel. This compile-time setting cannot be changed
+with `thttpd -s reload`. See the [README manual](../README.md#optional-linux-tcp_defer_accept-merged-in-pr-41)
+for deployment and verification steps.
 
 ## Multiworker listener contention (Linux)
 
