@@ -164,6 +164,8 @@ typedef struct {
     int accepted_nodelay;     /* listening socket supplied TCP_NODELAY */
     int sendfile_fd;  /* -1 unopened, -2 unavailable */
     int sendfile_fd_borrowed;  /* pinned mmap cache owns the backing fd */
+    int stream_file;  /* verified descriptor instead of a private snapshot */
+    int stream_buffered; /* use bounded pread/write if sendfile is unavailable */
     char* file_address;
     } httpd_conn;
 

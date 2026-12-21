@@ -352,7 +352,7 @@ The parent directory must exist, be owned by root or the worker identity and not
 
 ## 11. Performance and compile-time tuning
 
-Linux builds use epoll, `accept4()` where supported, bounded event batches, generation-tagged events, static-header caching and mmap/`sendfile()` paths. There are targeted first-request and 64 KiB response fast paths. These optimisations are subject to normal request and filesystem validation.
+Linux builds use epoll, `accept4()` where supported, bounded event batches, generation-tagged events, static-header caching and mmap/`sendfile()` paths. Small static responses retain the private snapshot cache, while large files and requests that exceed the snapshot budget stream from a verified open descriptor. There are targeted first-request and 64 KiB response fast paths. These optimisations are subject to normal request and filesystem validation.
 
 Some settings require a **rebuild**, not a configuration reload:
 
@@ -363,8 +363,29 @@ Some settings require a **rebuild**, not a configuration reload:
 | `THTTPD_DEFER_ACCEPT` | `0` (Linux) | Optional Linux `TCP_DEFER_ACCEPT` listener behaviour; `1` opts in at build time (1-second kernel setting). Disabled by default. |
 | `THTTPD_HOT_HEADER_SLOTS` | 16 | Static header-cache entries (1–256). |
 | `THTTPD_SENDFILE_THRESHOLD` | 256 KiB | Linux sendfile crossover. |
+| `THTTPD_SNAPSHOT_FILE_LIMIT` | 8 MiB | Maximum file size eligible for an anonymous response snapshot. |
+| `THTTPD_SNAPSHOT_WORKER_LIMIT` | 64 MiB | Hard, page-rounded snapshot admission budget per worker; pinned entries count against it. |
 
 Example: `CPPFLAGS='-DTHTTPD_HOT_HEADER_SLOTS=32' ./configure && make -j"$(nproc)"`. Other build flags and upstream feature switches live in `runtime_settings.h`, `thttpd_settings.h`, `config.h` and `./configure --help`.
+
+### Bounded static-file memory
+
+The snapshot cache has a **64 MiB default budget per worker**, including
+active and reusable snapshots, rounded to system pages. Files larger than
+8 MiB and files that cannot fit after evicting unreferenced cache entries
+are streamed from an open, stat-verified regular-file descriptor instead.
+A small Range request for a large file therefore does not copy the whole file
+into anonymous RAM. Linux uses bounded nonblocking `sendfile()`; other
+platforms or unsupported sendfile destinations use a 64 KiB `pread()`/write
+fallback. HEAD and conditional responses still need no body allocation.
+
+This is a snapshot-cache limit, **not a total process or system memory limit**:
+workers each have their own budget, and kernel page cache, sockets, request
+buffers, metadata and CGI processes consume additional resources. Streaming
+uses an open descriptor per response, so keep descriptor limits appropriate
+for concurrency. Publish static-file changes with atomic replacement rather
+than modifying a file during delivery. A truncated streamed response closes
+the connection rather than reusing it after an incomplete body.
 
 ### Optional Linux TCP_DEFER_ACCEPT (merged in PR #41)
 

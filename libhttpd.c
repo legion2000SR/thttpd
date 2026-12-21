@@ -2045,6 +2045,8 @@ void httpd_reset_request(httpd_conn* hc) {
     hc->file_address = (char*) 0;
     hc->sendfile_fd = -1;
     hc->sendfile_fd_borrowed = 0;
+    hc->stream_file = 0;
+    hc->stream_buffered = 0;
 }
 
 int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
@@ -4318,8 +4320,15 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
         send_mime(hc, 304, err304title, hc->encodings, "", hc->type,
                 (off_t) - 1, hc->sb.st_mtime);
     } else {
-        hc->file_address = mmc_map(hc->expnfilename, &(hc->sb), nowP);
-        if (hc->file_address == (char*) 0) {
+        int stream_required;
+        hc->file_address = mmc_map(hc->expnfilename, &(hc->sb), nowP,
+                                  &stream_required);
+        if (stream_required) {
+            hc->sendfile_fd = mmc_open_verified(hc->expnfilename, &hc->sb);
+            if (hc->sendfile_fd >= 0)
+                hc->stream_file = 1;
+        }
+        if (hc->file_address == (char*) 0 && !hc->stream_file) {
             httpd_send_err(hc, 500, err500title, "", err500form,
                     hc->encodedurl);
             return -1;

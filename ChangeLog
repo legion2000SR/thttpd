@@ -5,6 +5,14 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-21  Bound static-file snapshot memory
+  - Stream files larger than 8 MiB directly from stat-verified descriptors.
+  - Enforce a hard, page-rounded 64 MiB snapshot budget per worker; evict
+    unreferenced maps and stream rather than exceed the budget.
+  - Keep Linux sendfile, bounded portable pread/write fallback, Range,
+    conditional requests, HEAD and HTTP/1.1 connection accounting.
+  - Add large-range, concurrent pinned-cache, body and truncation tests.
+
 2026-12-14  Document merged opt-in TCP_DEFER_ACCEPT in the manual
   - Expand README build, revert, runtime verification and restart instructions.
   - Clarify Linux-only fallback, kernel timeout semantics, performance caveats
