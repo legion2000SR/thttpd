@@ -7,7 +7,9 @@ server still has to fork, change directories and forward the complete reply.
 import os
 import pathlib
 import pwd
+import signal
 import socket
+import sys
 import subprocess
 import tempfile
 import threading
@@ -202,6 +204,8 @@ class WordPressFastCGITest(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.process.kill()
                 cls.process.wait()
+            if cls.process.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+                print(cls.process.stderr.read().decode(errors="replace"), file=sys.stderr)
             cls.process.stderr.close()
         if hasattr(cls, "backend"):
             cls.backend.close()

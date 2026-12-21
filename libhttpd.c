@@ -1951,7 +1951,8 @@ expand_symlinks(char* path, char** restP, int no_symlink_check, int tildemapped)
 
         /* Insert the link contents in front of the rest of the filename. */
         if (restlen != 0) {
-            (void) strcpy(rest, r);
+            /* r points into rest and the remaining path may overlap. */
+            (void) memmove(rest, r, restlen + 1);
             httpd_realloc_str(&rest, &maxrest, restlen + linklen + 1);
             for (i = restlen; i >= 0; --i)
                 rest[i + linklen + 1] = rest[i];

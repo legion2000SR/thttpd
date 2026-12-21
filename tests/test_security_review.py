@@ -8,6 +8,7 @@ import re
 import signal
 import socket
 import ssl
+import sys
 import subprocess
 import tempfile
 import time
@@ -92,6 +93,9 @@ class SecurityReview(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+        # Preserve sanitizer diagnostics if the daemon exits unexpectedly.
+        if proc.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+            print(proc.stderr.read().decode(errors="replace"), file=sys.stderr)
         proc.stderr.close()
 
     def backend(self, extra=""):
@@ -140,6 +144,9 @@ class SecurityReview(unittest.TestCase):
             (directory / "file.txt").write_text("STATIC_OK")
         (self.www / "index.php").write_text("ROOT_PHP")
         (self.www / "media-alias").symlink_to("wp-content/uploads", target_is_directory=True)
+        # A short alias plus a longer remaining component exercises overlapping
+        # path-buffer movement during symlink expansion.
+        (self.www / "media").symlink_to("wp-content/uploads", target_is_directory=True)
         (uploads / "root.php").symlink_to("../../index.php")
         (uploads / "alias.txt").symlink_to("file.php")
         (self.www / "other").mkdir()
@@ -154,6 +161,7 @@ class SecurityReview(unittest.TestCase):
             b"/wp-content/%75ploads/file.php",
             b"/wp-content/uploads/", b"/wp-content/cache/",
             b"/media-alias/file.php", b"/media-alias/",
+            b"/media/file.php", b"/media/",
             b"/wp-content/uploads/root.php", b"/wp-content/uploads/alias.txt",
             b"/wp-content/uploads/file.php/pathinfo",
         ):
@@ -164,8 +172,9 @@ class SecurityReview(unittest.TestCase):
                 self.assertNotIn(b"PRIVATE_INDEX", body)
         code, _, body = self.request(port, b"/wp-content/uploads/file.txt")
         self.assertEqual((code, body), (200, b"STATIC_OK"))
-        code, _, body = self.request(port, b"/media-alias/file.txt")
-        self.assertEqual((code, body), (200, b"STATIC_OK"))
+        for alias in (b"/media-alias/file.txt", b"/media/file.txt"):
+            code, _, body = self.request(port, alias)
+            self.assertEqual((code, body), (200, b"STATIC_OK"))
 
     def test_directory_listing_escapes_dynamic_html(self):
         directory = self.www / "listing<name>&"
