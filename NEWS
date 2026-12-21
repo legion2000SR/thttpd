@@ -1,1 +1,12 @@
-thttpd is a simple, small, portable, fast, and secure HTTP server.
+thttpd 2.26-L2K — 21 December 2026
+==================================
+
+Security and reliability release: all seven security-review findings
+addressed plus a memory-safety fix in symlink expansion. Includes bounded
+static-file snapshot memory, safer generated listings and access logs,
+WordPress media protections, TLS relay and worker lifecycle fixes, and
+benchmark fixture reliability. GCC, Clang, sanitizer, PHP-FPM and full
+WordPress/MariaDB integration tests passed.
+
+See ChangeLog for the detailed history, README.md for the full manual and
+.github/releases/thttpd-2.26-L2K-2026-12-21.md for release and upgrade notes.

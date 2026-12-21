@@ -4,6 +4,8 @@ thttpd-L2K is an independently maintained fork of Jef Poskanzer's tiny/turbo/thr
 
 **Scope:** This manual describes this fork, not stock thttpd. The version remains **2.26-L2K**. Retain the upstream copyright notices and see [AUTHORS](AUTHORS) and [COPYING](COPYING). Historical development details belong in [ChangeLog](ChangeLog); this README documents current installation and operation.
 
+**Latest security release:** [2.26-L2K — 21 December 2026](.github/releases/thttpd-2.26-L2K-2026-12-21.md). Includes the seven security-review fixes, a symlink memory-safety correction and the intervening CLI and optional TCP_DEFER_ACCEPT changes. Upgrade the HTTP daemon and optional TLS frontend together.
+
 > **Security:** Start with static HTTP on loopback behind a maintained HTTPS reverse proxy. Do not expose a new deployment publicly until its permissions, configuration, application stack and logging have been tested. Automated tests are not a production security certification.
 
 ## Contents
@@ -290,7 +292,7 @@ tls_listen=::
 tls_user=thttpd
 ```
 
-Start the HTTP daemon first, then `./thttpd-tls -f /etc/thttpd/thttpd.conf`. Protect the private key, test the frontend and keep the backend inaccessible from the public Internet. The frontend does not provide ACME certificate issuance, HTTP/2, SNI certificate selection or automatic HTTPS-aware CGI variables. The frontend is a transparent byte relay, not an HTTP-aware proxy. It binds every backend connection to the reserved loopback source `127.0.0.2`, which the main daemon never trusts for X-Forwarded-For attribution, even if the configured trusted-proxy CIDR includes it. Upgrade both binaries together and restart them; the frontend fails closed if its reserved source cannot be bound (non-Linux hosts may require a loopback alias). Backend logs identify this relay peer, not the remote TLS client. Do not use this reserved source for HTTP-aware reverse proxies. For Internet-facing sites, a separately maintained HTTPS reverse proxy is generally preferable.
+Start the HTTP daemon first, then `./thttpd-tls -f /etc/thttpd/thttpd.conf`. Protect the private key, test the frontend and keep the backend inaccessible from the public Internet. The frontend does not provide ACME certificate issuance, HTTP/2, SNI certificate selection or automatic HTTPS-aware CGI variables. The frontend is a transparent byte relay, not an HTTP-aware proxy. Its parent processes child-exit notifications and updates connection accounting in the event loop. It binds every backend connection to the reserved loopback source `127.0.0.2`, which the main daemon never trusts for X-Forwarded-For attribution, even if the configured trusted-proxy CIDR includes it. Upgrade both binaries together and restart them; the frontend fails closed if its reserved source cannot be bound (non-Linux hosts may require a loopback alias). Backend logs identify this relay peer, not the remote TLS client. Do not use this reserved source for HTTP-aware reverse proxies. For Internet-facing sites, a separately maintained HTTPS reverse proxy is generally preferable.
 
 Behind a proxy you administer:
 
@@ -338,7 +340,7 @@ thttpd -s reload
 
 The stable master starts a fresh worker generation using the new complete configuration, waits for readiness, then drains the old generation. During a graceful handover, the retiring multiworker supervisor closes its own listening sockets so it cannot retain unserviced sockets in the SO_REUSEPORT group. This supports changes to ports, worker counts, roots, virtual hosts, security rules and PHP settings. It relies on Linux `SO_REUSEPORT`; old and new listeners can overlap briefly. A failed new generation leaves the old one running. Retired generations are allowed up to 120 seconds to finish active requests; after that the master sends SIGTERM to reclaim stalled generations and prevent reload slots being exhausted. This is a safety bound rather than a guarantee that long-running requests will finish. **The command confirms signal delivery, not successful adoption of the new configuration**: inspect logs and verify the new listener. The separate TLS frontend is not reloaded by this command.
 
-Other operational signals: `SIGUSR1` requests graceful drain; `SIGUSR2` requests a statistics snapshot. In multiworker mode, signal the supervisor. The older standalone in-worker SIGHUP path supports limited log/stat settings, not the managed full-generation reload.
+Other operational signals: `SIGUSR1` requests graceful drain; `SIGUSR2` requests a statistics snapshot. In multiworker mode, signal the supervisor. The older standalone in-worker SIGHUP path supports limited log/stat settings, not the managed full-generation reload. Replacement workers restore the worker-specific signal handlers and current log settings after a supervised restart.
 
 Access logs support `log_format=combined` or `json`; combined logs escape quotes, backslashes, controls and non-printable bytes (using backslash and hex escapes) in user-controlled fields, preserving the normal field structure. Update any log parser that assumes fields never contain escape sequences. `stats_format=text` or `json` controls syslog snapshots. Set `logfile` for file logging and optionally `log_rotate_size=100` and `log_rotate_keep=5` for built-in size-based rotation. Ensure log directories are writable by the intended process, and review retention and request metadata for privacy.
 
@@ -460,17 +462,20 @@ python3 tests/test_custom_error_pages.py
 python3 tests/test_vhost_routing.py
 python3 tests/test_wordpress_fastcgi.py
 python3 tests/test_real_php_fpm.py
+python3 tests/test_security_review.py
+python3 tests/test_static_memory.py
 ```
 
 The repository also contains IPv6, configuration, log-rotation, WordPress/MariaDB and fuzzing tests; the hardened systemd smoke test requires a suitable systemd-enabled test host and elevated privileges. CI covers GCC, Clang, ASan/UBSan, HTTP framing fuzzing and integration jobs. A successful CI run does not replace deployment testing.
 
-For upgrades, back up the installed configuration, content and credentials; review changes in [ChangeLog](ChangeLog), compare the new sample configuration, build and test, install the new binary, then reload or restart as appropriate. Preserve local data and permissions. For uninstallation, stop the service, remove its installed unit if you created it, and use the build's supported uninstall target where available; do not delete website content by default.
+For upgrades, back up the installed configuration, content and credentials; review changes in [ChangeLog](ChangeLog), compare the new sample configuration, build and test, install the new binary, then restart the service to load the new executable (configuration reload alone is not a binary upgrade). When using thttpd-tls, install and restart both binaries together. Preserve local data and permissions. For uninstallation, stop the service, remove its installed unit if you created it, and use the build's supported uninstall target where available; do not delete website content by default.
 
 ### Reference files
 
+- [Release notes](.github/releases/thttpd-2.26-L2K-2026-12-21.md): complete list of patched findings and upgrade considerations.
 - [thttpd.conf](thttpd.conf): authoritative commented runtime configuration and defaults.
-- [INSTALL](INSTALL): supplementary historical installation notes; where wording differs, prefer this manual and the current sample config.
-- [thttpd.8](thttpd.8): legacy CLI, CGI, auth and throttling reference.
+- [INSTALL](INSTALL): current quick installation and upgrade guide; this README remains the full configuration reference.
+- [thttpd.8](thttpd.8): CLI, security, CGI, auth and throttling reference, including fork-specific behaviour.
 - [TLS_README.md](TLS_README.md): optional frontend build notes.
 - [ChangeLog](ChangeLog): dated development history.
 - [tests/PERFORMANCE.md](tests/PERFORMANCE.md): performance testing.

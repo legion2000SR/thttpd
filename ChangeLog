@@ -5,6 +5,19 @@ Entries are grouped newest first by recorded date. Within each day, the order
 is editorial unless a precise sequence is known. Undated upstream-derived
 changes remain in their own section.
 
+2026-12-21  Security and reliability source release (PRs #66 and #67)
+  - Merge all seven security-review findings and the additional symlink
+    memory fix into master (merge d9c3178dd33c).
+  - Replace overlapping symbolic-link path copies with memmove; regression
+    coverage includes short aliases and protected WordPress media paths.
+  - Preserve sanitizer diagnostics on unexpected daemon exit.
+  - Avoid benchmark fixture collisions when ephemeral ports are reused.
+  - GCC, Clang, ASan/UBSan, real PHP-FPM, full WordPress/MariaDB and
+    hardened systemd deployment tests passed on the combined security PR.
+  - Publish dated release notes; refresh operational and performance docs.
+  - Retain the thttpd/2.26-L2K server version; release tag identifies the
+    dated source snapshot.
+
 2026-12-21  Bound static-file snapshot memory
   - Stream files larger than 8 MiB directly from stat-verified descriptors.
   - Enforce a hard, page-rounded 64 MiB snapshot budget per worker; evict

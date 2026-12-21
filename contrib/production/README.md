@@ -46,16 +46,29 @@ you later enable forwarded-IP logging.
   sanitizer regression tests; then perform a real HTTP smoke test.
 - Use a read-only document root. Avoid writable files in the server tree.
 - Keep `php_enabled=0` until PHP-FPM and WordPress integration have
-  been validated. The CGI path in this profile is deliberately unlikely to
+  been validated for your deployment (CI integration has passed). The CGI path in this profile is deliberately unlikely to
   match; remove CGI support at build time if strict exclusion is required.
 - Set up external log collection/rotation if you enable a file log.
 - Monitor restarts, memory, file descriptors, 4xx/5xx rates, latency and
   reverse-proxy errors. Set alerts for unexpected worker restarts.
 - Keep a rollback copy of the previous binary and configuration. Restart
-  after configuration changes; graceful reload is not implemented.
+  after binary upgrades. Native full-configuration reload is available on Linux
+  with an absolute PID file, standard configuration location and SO_REUSEPORT;
+  see the [manual](../../README.md#10-reload-signals-logging-and-metrics) for constraints.
 - Load-test under expected traffic before adjusting workers, connection
   limits or systemd resource limits. The built-in DDoS controls do not
   replace upstream protection.
 - Test systemd sandbox settings on the target distribution; CGI, PHP-FPM,
   filesystem logging and TLS frontend require separate profiles and
   permissions. This profile does not provide those capabilities.
+
+## Security release upgrade
+
+The 21 December release includes the seven review fixes and the additional
+symlink memory-safety fix. Upgrade/restart the installed HTTP executable and,
+if used separately, the matching TLS executable. Combined logs now escape
+untrusted quoted fields; the transparent TLS relay does not provide forwarded
+client attribution. Static snapshots are limited to 8 MiB per file and
+64 MiB per worker by default; this does not limit total process RAM.
+Review the [release notes](../../.github/releases/thttpd-2.26-L2K-2026-12-21.md)
+and re-run local deployment checks. The static-only profile remains unchanged.

@@ -1,416 +1,212 @@
 thttpd 2.26-L2K — Installation and Operations Guide
-==================================================
-Release: 2.26-L2K (central-configuration / unified-documentation source snapshot)
+===================================================
+Release: 21 December 2026 (security and reliability source release)
 
-This guide applies to THIS FORK, not to stock upstream thttpd. Read
-README.md for implementation history, security notes, and test status.
-PHP-FPM/WordPress support is experimental and has not passed end-to-end testing.
-
-CONTENTS
---------
-1. Requirements and building
-2. Initial configuration
-3. First local HTTP test
-4. Installing and running as a service
-5. PHP-FPM integration
-6. Optional TLS frontend
-7. DDoS and CGI security
-8. Troubleshooting and validation
-9. Upgrading and removing
-10. Important operational cautions
+This guide applies to this fork of upstream thttpd 2.26. README.md is the
+full installation, configuration and operations manual; thttpd.conf is
+the commented reference configuration. ChangeLog records development
+history and NEWS summarises the release. Read the release notes in
+.github/releases/thttpd-2.26-L2K-2026-12-21.md before upgrading.
 
 1. REQUIREMENTS AND BUILDING
 ----------------------------
-On a typical Debian/Ubuntu Linux host:
+On Debian/Ubuntu Linux:
 
     sudo apt update
-    sudo apt install build-essential autoconf automake libtool pkg-config
-
-Unpack the release ZIP and enter the directory containing configure,
-Makefile.am, thttpd.c, thttpd.conf and README.md.
-
+    sudo apt install build-essential autoconf automake libtool pkg-config python3 curl
     ./configure
     make -j"$(nproc)"
+    ./thttpd -V
 
-If configure is absent in a developer checkout, regenerate the build system
-using the provided bootstrap script (inspect it first), then configure again.
-For optional OpenSSL TLS frontend support, install libssl-dev and check:
+If generated build files are absent, inspect and run ./bootstrap.sh before
+configuring. To build the optional separate TLS frontend, install libssl-dev,
+then configure with --with-openssl and rebuild. The HTTP daemon itself
+does not link against OpenSSL. Check ./configure --help for build options.
 
-    ./configure --help | grep -i openssl
+2. INSTALLATION AND INITIAL CONFIGURATION
+------------------------------------------
+Install from the built source tree:
 
-If supported by this checkout, build with:
+    sudo ./install-easy.sh
 
-    ./configure --with-openssl
-    make -j"$(nproc)"
+The installer creates a dedicated, unprivileged account, installs thttpd,
+creates a document root and installs the example configuration only if none
+exists. It never starts or enables the daemon. It installs the systemd unit
+only if systemd is running; use --no-systemd to skip, or --systemd to require
+service integration. Alternatively run sudo make install and configure the
+service and file locations yourself. Install the matching thttpd-tls
+executable separately if using the optional frontend.
 
-The TLS frontend is a separate executable, not an HTTPS mode of thttpd.
-Confirm the executable was built before attempting to launch it.
-
-2. INITIAL CONFIGURATION
-------------------------
-The shipped thttpd.conf is the authoritative example of supported runtime
-keys and their current defaults. It includes comments describing settings
-that require recompilation. Edit a COPY, not the reference in your source tree:
-
-    sudo install -d -m 755 /etc/thttpd /var/www/thttpd
-    sudo install -m 644 thttpd.conf /etc/thttpd/thttpd.conf
-    printf '%s\n' '<h1>thttpd is running</h1>' | sudo tee /var/www/thttpd/index.html
-    sudoedit /etc/thttpd/thttpd.conf
-
-Suggested first settings (replace existing values; do not append duplicates):
+Edit /etc/thttpd/thttpd.conf. Replace existing settings, not append duplicates.
+For an unprivileged local static-content test:
 
     port=8080
+    protocol=ipv4
+    host=127.0.0.1
     dir=/var/www/thttpd
-    user=nobody
+    user=thttpd
+    chroot=0
     php_enabled=0
 
-Other available runtime keys include host, logfile, pidfile, cgipat,
-CGI limits, DDoS thresholds and PHP-FPM socket settings. Use EXACT names
-from thttpd.conf. The parser accepts key=value with whitespace around '=';
-legacy bare switches are documented in the sample file. Restart to apply.
+Both port and protocol are required. Protocol can be ipv4, ipv6 or both if
+supported by the host/build. Use absolute document-root and configuration
+paths. Keep the document root readable but not writable by the daemon;
+use a dedicated non-root account. Root-launched startup requires chroot=1
+and a non-root user. With chroot=0 launch as an already unprivileged
+account; HTTP supervisors/workers refuse root and Linux no_new_privs is
+mandatory. Prefer an unprivileged port behind a maintained reverse proxy.
 
-IMPORTANT: PHP is enabled in the shipped example. Disable it until a working,
-restricted PHP-FPM pool has been configured and verified. The sample's
-'dir=.' resolves relative to the launch directory: set an absolute path.
-Port 8080 avoids requiring root to bind port 80 during initial testing.
+The default configuration search is /etc/thttpd/thttpd.conf then
+./thttpd.conf; -C selects a file explicitly. CLI overrides apply regardless
+of -C position. --help, -? and -V work without a configuration file.
 
-3. FIRST LOCAL HTTP TEST
-------------------------
-From the built source directory, run in the foreground:
+3. FIRST LOCAL TEST AND SERVICE MANAGEMENT
+-------------------------------------------
+Validate without binding a listener, then start in the foreground:
 
-    ./thttpd -C /etc/thttpd/thttpd.conf -D
+    sudo -u thttpd /usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf --check-config
+    sudo -u thttpd /usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf -D
 
-In another terminal:
+In a second terminal:
 
     curl -i http://127.0.0.1:8080/
+    ss -ltnp | grep 8080
 
-Expect an HTTP 200 response containing the test page. Press Ctrl-C to stop.
-If the port is busy, change port in thttpd.conf and retry. For a custom
-port, update the URL accordingly. Use -D for foreground debugging; without
--D the server may daemonise. A later command-line option overrides a
-corresponding configuration value.
-
-4. INSTALLING AND RUNNING AS A SERVICE
--------------------------------------
-After local testing:
-
-    sudo make install
-    command -v thttpd || ls -l /usr/local/sbin/thttpd
-
-The executable's installed path depends on the configure prefix. Confirm
-it before creating a service. Example systemd unit for a port above 1023:
-
-    [Unit]
-    Description=thttpd 2.26-L2K HTTP server
-    After=network.target
-
-    [Service]
-    Type=simple
-    ExecStart=/usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf -D
-    Restart=on-failure
-    RestartSec=3
-    NoNewPrivileges=true
-    ProtectSystem=full
-    ProtectHome=true
-    PrivateTmp=true
-
-    [Install]
-    WantedBy=multi-user.target
-
-Save as /etc/systemd/system/thttpd.service after adjusting ExecStart.
-The unit assumes the selected user, document root and log/pid locations are
-accessible. Further systemd sandboxing requires testing against your CGI,
-PHP-FPM socket and TLS setup. For an unprivileged service, configure the
-service User= and Group= explicitly and verify the daemon's own privilege
-handling; do not assume that setting user= alone removes root privileges
-when started without root. To activate:
+Stop the foreground test before enabling the systemd service.
 
     sudo systemctl daemon-reload
     sudo systemctl enable --now thttpd
     sudo systemctl status thttpd
-    journalctl -u thttpd -n 100 --no-pager
+    sudo journalctl -u thttpd -n 100 --no-pager
 
-Do not use inetd. For port 80, use an appropriately designed privileged
-startup/bind mechanism or reverse proxy; do not grant unnecessary privileges.
+On non-systemd systems, run as the dedicated account using your init
+system or the foreground command above; removing -D daemonises thttpd.
+Inspect the provided hardened service example and contrib/production/
+for static-only deployment. Dynamic applications need separate sandbox
+and filesystem/socket permission design.
 
-5. PHP-FPM INTEGRATION (EXPERIMENTAL)
------------------------------------
-Install an appropriate PHP-FPM package and required PHP extensions using your
-OS package manager. PHP CLI alone does NOT provide a PHP-FPM service. Find
-the actual pool socket (distribution and PHP version dependent):
+4. OPTIONAL PHP-FPM AND WORDPRESS
+---------------------------------
+Install an appropriate PHP-FPM service, required PHP extensions and (for
+WordPress) a database. Identify the actual Unix socket:
 
     systemctl list-units 'php*-fpm.service'
     ls -l /run/php/
 
-Set in thttpd.conf, adapting the socket path:
+Only after setting up a restricted pool and accessible private socket:
 
     php_enabled=1
     php_fpm_socket=/run/php/php-fpm.sock
     php_max_request_seconds=30
     php_max_request_body_bytes=16777216
-    cgipat=/cgi-bin/*
+    wordpress_rewrite=1
 
-The PHP-FPM pool user and socket permissions must allow the thttpd CGI child
-to connect. Keep the pool restricted to trusted application files. Test with
-a harmless test.php, then remove it:
+Enable wordpress_rewrite only for WordPress front-controller routing.
+When FPM runs outside a chroot, use php_fpm_document_root to identify the
+absolute host-side chroot root and make the FPM socket reachable inside
+the chroot. Leave this mapping unset with chroot=0. Keep uploads and
+cache separate from executable content. WordPress mode blocks PHP execution
+and source delivery in protected media locations, including directory
+indexes, normalized paths and resolved symbolic links. Do not allow
+untrusted hard links or writable executable content outside these locations.
 
-    printf '%s\n' '<?php header("Content-Type: text/plain"); echo "PHP OK"; ?>' \
-      | sudo tee /var/www/thttpd/test.php
-    curl -i http://127.0.0.1:8080/test.php
-    sudo rm -f /var/www/thttpd/test.php
+A 502 may indicate socket permissions, pool failures, an invalid FastCGI
+response or an output exceeding the 8 MiB buffered response limit.
+php_max_concurrent_requests is not enforced; use FPM pm.max_children and
+thttpd's cgilimit. CI passes mock and real PHP-FPM, full WordPress/MariaDB
+installation and media-protection tests. This does not certify all
+plugins, deployment configurations or application security.
 
-A 502 indicates backend communication failed; check socket location,
-permissions, FPM logs, and CGI restrictions. NEVER expose PHP source as
-static content when FPM is unavailable. PHP request/response support has
-only been smoke-tested against a MOCK FastCGI responder in prior work.
-Real PHP-FPM and WordPress installation, logins, uploads, sessions,
-permalinks and POST handling remain UNVERIFIED in this release. Do not
-host production WordPress on it until those tests pass.
-
-6. OPTIONAL TLS FRONTEND
------------------------
-If built with OpenSSL support, use the separate thttpd-tls frontend.
-See the TLS settings and build notes in thttpd.conf and README.md.
-Typical configuration keys are:
+5. OPTIONAL TLS FRONTEND AND REVERSE PROXY
+-------------------------------------------
+When built with OpenSSL, configure the independent TLS executable:
 
     tls_cert=/etc/ssl/certs/fullchain.pem
     tls_key=/etc/ssl/private/privkey.pem
     tls_port=8443
     tls_backend_port=8080
 
-Start the HTTP daemon first, then inspect the frontend help/source and run:
+Start the HTTP daemon on a private IPv4 loopback listener first, then
+run ./thttpd-tls -f /etc/thttpd/thttpd.conf with the appropriate privileges.
+Protect the private key and restrict backend exposure. The frontend is a
+transparent relay, not an HTTP-aware proxy. Its reserved backend source
+127.0.0.2 cannot supply trusted X-Forwarded-For attribution; ensure that
+address can be bound (configure a loopback alias where needed).
+Upgrade/restart both programs together. A maintained external HTTPS
+reverse proxy is recommended for internet-facing use. See TLS_README.md.
 
-    ./thttpd-tls -f /etc/thttpd/thttpd.conf
+For an HTTP-aware reverse proxy you administer, optionally enable
+proxy_x_forwarded_for and set proxy_trusted_proxies to the actual
+trusted IPv4/IPv6 peers or CIDRs. Never trust arbitrary clients. DDoS,
+authentication and CGI REMOTE_ADDR still use the real socket peer;
+forwarded attribution applies to access logs only.
 
-Ensure the frontend can read its key securely, the backend is restricted to
-an appropriate interface, and forwarding headers/trust boundaries are
-reviewed. Do not expose an unsecured backend inadvertently. TLS has NOT
-been validated as production-ready in this source snapshot.
+6. WORKERS, RELOAD, LOGS AND RESOURCE LIMITS
+---------------------------------------------
+workers=1 is the default; workers=2..64 enables a prefork supervisor.
+Workers are restarted on unexpected exit within the restart limit. Shared
+DDoS counts and active connections are maintained across workers; replacement
+workers restore their signal handlers and current log settings. Per-worker
+CGI and throttling limits are separate. Do not rely on local DDoS controls
+as a substitute for network-level protection.
 
-7. DDoS AND CGI SECURITY
------------------------
-The configuration contains ddos_enabled, per-IP and global connection/request
-limits, header limits and temporary block duration. CGI hardening options
-include local_cgi_hardening and CPU, address-space, file-size and descriptor
-limits. Inspect the supplied values in thttpd.conf and tune for your traffic.
-Some capacity limits are compile-time constants; thttpd.conf documents the
-relevant source macros. php_max_concurrent_requests is NOT enforced by the
-bridge: use PHP-FPM pm.max_children and the daemon's cgilimit instead.
+Use an absolute pidfile path and the standard configuration location for
+native whole-configuration reload on Linux:
 
-Use least-privilege accounts, restrictive file permissions, firewall rules,
-TLS at the network boundary and regular security updates. Review chroot,
-symlink handling, executable CGI paths, writable upload directories and
-PHP-FPM pool isolation before any external exposure.
+    thttpd -s reload
 
-8. TROUBLESHOOTING AND VALIDATION
---------------------------------
-    ./thttpd -C /etc/thttpd/thttpd.conf -D
-    curl -v http://127.0.0.1:8080/
-    ss -ltnp | grep 8080
-    journalctl -u thttpd -n 100 --no-pager
+It validates a new generation before draining the old one using
+SO_REUSEPORT; inspect logs and verify behaviour. A reload changes
+configuration, not the installed executable. The TLS frontend is independent.
+SIGUSR1 requests graceful drain; SIGUSR2 requests statistics; signal the
+supervisor in multiworker mode. Standalone SIGHUP has limited log/stat
+behaviour.
 
-Invalid settings should be corrected in thttpd.conf before restart. If
-HTTP works but PHP fails, check FPM service status and the socket's access
-permissions. If TLS fails, check that thttpd-tls was built and the cert/key
-paths are readable. Consult README.md for known limitations and prior
-mock-backend tests; a successful compile is NOT an integration test.
+log_format=combined escapes untrusted quoted fields; ensure collection
+tools handle its escapes. log_format=json is an alternative.
+Generated directory listings escape user-controlled text and send CSP.
+Private static-file snapshots default to an 8 MiB limit per file and a hard
+64 MiB page-rounded budget per worker, including pinned entries. Larger or
+budget-exceeding responses stream from verified descriptors with Linux
+sendfile or a portable bounded read/write fallback. This budget does not
+limit total process RAM. Allow adequate file descriptors and publish
+static content with atomic replacement.
 
-9. UPGRADING AND REMOVING
-------------------------
-Back up /etc/thttpd/thttpd.conf, TLS credentials and the site before upgrade.
-Stop the service, rebuild the new source, compare the new thttpd.conf against
-your installed copy, install, then restart and retest. Do not overwrite local
-settings blindly. To remove, stop/disable the service, delete its custom
-systemd unit if you created it, and remove installed binaries using the
-build's supported uninstall target if available. Retain data and credentials
-until you intentionally choose to remove them.
-
-10. IMPORTANT OPERATIONAL CAUTIONS
-----------------------------------
-* Keep mime_types.txt and mime_encodings.txt as independent functional files.
-* Keep thttpd.conf separate from documentation; it is read at runtime.
-* README.md is the unified history/reference file, not a config file.
-* Do not confuse the upstream thttpd 2.29 release with this 2.26-L2K fork.
-* PHP-FPM, WordPress and production TLS are NOT fully validated here.
-* Follow your local deployment's legal, backup and security requirements.
-
-
-REQUIRED LISTEN SETTINGS (this release)
----------------------------------------
-Set BOTH port and protocol in thttpd.conf:
-
-    port=8080
-    protocol=both
-
-Valid protocol values: ipv4, ipv6, both. The daemon refuses to start if
-either setting is missing. IPv6 requires a build with USE_IPV6 support.
-For command-line-only startup: ./thttpd -p 8080 -A both -D
-Command-line switches processed after -C override configuration values.
-The 'both' setting requires working IPv4 and IPv6 addresses; choose ipv4
-on IPv4-only hosts. The TLS frontend has its own separate listen settings.
-
-
-TRUSTED X-FORWARDED-FOR (2.26-L2K)
---------------------------------
-To enable IPv4/IPv6 forwarded client addresses in access logs, add to
-thttpd.conf and restart the daemon:
-
-    proxy_x_forwarded_for=1
-    proxy_trusted_proxies=127.0.0.1/32,::1/128
-
-Replace these example addresses with your own reverse proxy addresses.
-Never trust the entire Internet. Header values are accepted only when the
-connecting socket peer is trusted; the rightmost untrusted address in the
-forwarded chain is used. Duplicate or malformed headers are ignored.
-DDoS restrictions and CGI REMOTE_ADDR continue using the actual socket peer.
-
-
-MULTICORE PREFORK MODE (2026-11-29)
-=================================
-Set workers=4 in thttpd.conf, or use -W 4 after -C to override. The default
-is workers=1, preserving the original single-event-loop behavior. Values 1..64
-are accepted. With workers>1, a supervisor process holds the PID and spawns
-independent event-loop workers sharing the already-bound IPv4/IPv6 listeners.
-SIGTERM/SIGINT to the supervisor terminates the workers. Each child recreates
-its own fdwatch backend (including Linux epoll).
-
-LIMITATIONS: DDoS counters, CGI limits, connection counts and request throttles
-are per worker, NOT aggregate across the service. Use firewall or upstream
-rate limiting for service-wide enforcement. Workers are not automatically
-respawned after crashes; the supervisor exits after all workers exit. The
-process mode does not add pthreads. PHP-FPM and WordPress have not been
-end-to-end tested in this mode. Do not assume production readiness.
-
-
-## 2026-11-29 — Prefork reliability and shared DDoS limits
-
-The `workers=2..64` supervisor now restarts unexpectedly exited HTTP workers,
-retaining listening sockets so replacement workers can accept requests. Restarts
-are rate-limited to 10 in 60 seconds; exceeding this shuts down the group.
-
-DDoS request counts, per-IP active-connection counts and total active
-connections now reside in shared anonymous memory protected by interprocess
-fcntl record locks. The supervisor clears the crashed worker's active counts
-before restarting it. Client identity remains the socket peer address, not
-untrusted X-Forwarded-For data. Per-worker bandwidth throttling and other
-per-worker statistics remain independent; shared limits do not persist across
-full daemon restarts. The lock file is created securely and immediately
-unlinked. The supervisor and workers must run on a POSIX platform with shared
-`mmap` and `fcntl` record locks (tested on Linux).
-
-For example, configure `workers=4`, `ddos_enabled=1`,
-`ddos_max_total_connections=512`, `ddos_max_connections_per_ip=20`,
-and `ddos_max_requests_per_minute=60` in `thttpd.conf`.
-
-SECURITY HARDENING UPDATE (2026-11-29)
-------------------------------------
-The HTTP supervisor and all workers now refuse to run as root. When launched
-as root, thttpd requires a non-root 'user' and enabled chroot; otherwise it
-exits with an error. On Linux PR_SET_NO_NEW_PRIVS is mandatory and failure
-is fatal. For installations that do not use chroot, start the server under
-a dedicated non-root service account, e.g. with systemd User=thttpd and
-Group=thttpd, and use an unprivileged port (>=1024).
-
-Do not make the document root or configuration writable by the daemon user.
-Use separate, restricted permissions for PHP-FPM socket and upload storage.
-No security patch can guarantee immunity from remote compromise. Real PHP-FPM,
-WordPress, TLS, and high-load multiworker regression tests remain outstanding.
-
-
-### Security configuration (current release)
-Configure `user=nobody` (or a dedicated unprivileged account) and `chroot=0` or `chroot=1` in `thttpd.conf`. If launched as root, `chroot=1` and a non-root user are mandatory; for `chroot=0`, launch as the unprivileged user. The old bare `chroot`/`nochroot` flags remain supported. Root worker/supervisor rejection and Linux `no_new_privs` cannot be disabled through configuration; this is deliberate security enforcement. Restart the daemon after changes.
-
-EASY INSTALLATION (2.26-L2K)
-============================
-Build prerequisites on Debian/Ubuntu: sudo apt install build-essential
-Then run:
-    ./configure
-    make -j"$(nproc)"
-    sudo ./install-easy.sh
-
-The installer creates a dedicated non-root account if missing, installs the
-binary, copies a safe example configuration only if no existing configuration
-exists, creates a document root, and installs a systemd service. It DOES NOT
-automatically start or enable the daemon. The installed sample uses port 8080,
-IPv4, chroot=0, and PHP disabled. The service runs as an unprivileged account.
-
-Review /etc/thttpd/thttpd.conf, then:
-    sudo -u thttpd /usr/local/sbin/thttpd --check-config
-    sudo systemctl enable --now thttpd
-    sudo systemctl status thttpd
-    sudo journalctl -u thttpd -e
-
-The daemon searches /etc/thttpd/thttpd.conf and then ./thttpd.conf. A missing
-file is a fatal error. -C selects a specific file; command-line options always
-override it. --check-config parses and validates settings without binding ports.
-For development: ./thttpd -C ./thttpd.conf -D
-
-TLS, PHP-FPM, CGI, reverse-proxy and DDoS options remain in thttpd.conf.
-The installer does not provision PHP-FPM or certificates. Check compatibility
-and permissions before enabling these features. The server is not security-
-certified and PHP-FPM/WordPress end-to-end operation remains unverified.
-
-PORTABLE INSTALLATION (SYSTEMD OPTIONAL)
-=======================================
-The daemon has no systemd dependency. `install-easy.sh` now detects whether
-systemd is running and skips unit installation if not. To explicitly skip
-service integration, use:
-
-    sudo ./install-easy.sh --no-systemd
-
-To require systemd integration, use `sudo ./install-easy.sh --systemd`.
-Neither mode starts or enables the daemon. An existing thttpd.conf is kept.
-
-On non-systemd Linux systems, validate and launch under the non-root account:
-
-    su -s /bin/sh thttpd -c '/usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf --check-config'
-    su -s /bin/sh thttpd -c '/usr/local/sbin/thttpd -C /etc/thttpd/thttpd.conf -D'
-
-Remove `-D` for daemon/background mode. Configure your preferred init system
-(OpenRC, SysVinit, runit, etc.) separately if you want automatic startup.
-Use an unprivileged listening port (e.g. 8080) with this installation.
-
-
-Security update (2026-11-30): htpasswd validates usernames and avoids shell execution when updating files. PHP-FPM canonicalizes script filenames and rejects non-regular files. This is incremental hardening, not a complete security audit; run real PHP-FPM, WordPress, sanitizer, and concurrency tests before public deployment.
-
-SECURITY TEST STATUS (2026-11-30)
+7. VALIDATION AND TROUBLESHOOTING
 ---------------------------------
-The optional FastCGI bridge has been compiled and checked against a mock
-FastCGI socket, including valid and invalid END_REQUEST status and symlinked
-script rejection. This is not a substitute for PHP-FPM/WordPress integration
-or HTTP fuzzing. Keep the daemon unprivileged and the PHP-FPM socket private.
+Before deployment, validate the config and run selected regressions:
 
-FastCGI response limit: the experimental PHP bridge buffers up to 8 MiB
-of backend output to avoid sending partial responses on FastCGI failures.
-Large dynamic pages may return 502. Real PHP-FPM/WordPress deployment is
-not yet validated; do not deploy this build as a public production server.
+    python3 tests/test_http_regression.py
+    python3 tests/test_keepalive.py
+    python3 tests/test_security_review.py
+    python3 tests/test_static_memory.py
+    python3 tests/test_wordpress_fastcgi.py
 
-SECURITY STATUS (2026-11-30)
-----------------------------
-The PHP-FPM bridge now validates CGI header termination and rejects malformed
-script paths. The response is buffered up to 8 MiB before forwarding.
-These measures do not replace an external security audit or real PHP-FPM and
-WordPress integration tests. Keep the service unprivileged and do not deploy
-this experimental build directly to an untrusted network without testing.
+Build the optional TLS frontend to run TLS regression coverage. Real
+PHP-FPM/WordPress and hardened systemd tests require appropriate host
+dependencies. The combined security PR passed GCC, Clang, ASan/UBSan,
+real PHP-FPM, full WordPress/MariaDB and hardened systemd CI. Automated
+checks are not a guarantee of security or suitability for production.
 
-STARTUP ERRORS
---------------
-If started as root with chroot=0, thttpd now prints an error before
-backgrounding and exits with status 1. Either set chroot=1 and a non-root
-user in thttpd.conf, or start as a non-root account with chroot=0.
-Use `./thttpd -C ./thttpd.conf -D` to diagnose other startup failures.
+For startup failure, check port/protocol, root/chroot policy, document
+root, service logs and configuration syntax. Check FPM socket access for
+PHP failures; certificate/key access and reserved backend source for TLS
+failures. See README.md for the full troubleshooting reference. Check
+worker process names with ps aux | grep '[t]httpd:' on Linux.
 
-Before startup, run ./thttpd --check-config and verify chroot=1 when starting as root. The example thttpd.conf has one chroot=1 setting.
+8. UPGRADING AND REMOVING
+-------------------------
+Back up /etc/thttpd/thttpd.conf, credentials, content and the installed
+binary. Build and test the dated source snapshot. Compare configuration
+with the new sample; do not overwrite existing local settings. Stop the
+service, install the new executable, restart and verify. Install/restart
+both the HTTP and TLS executables together if using thttpd-tls. Review log
+parser compatibility and memory/descriptor limits. Do not use only a
+configuration reload for a binary security upgrade.
 
-2026-11-30 DDoS chroot startup fix: Shared DDoS accounting and its unlinked
-lock file are now initialized before chroot and privilege drop, rather than
-requiring a writable /tmp directory inside the document root. Startup lock
-creation errors remain visible on stderr before daemonization.
+To remove, stop and disable the service, remove its unit if you created
+it, and use the supported uninstall target where available. Retain data
+and credentials unless you intentionally choose to delete them.
 
-Process names on Linux:
-  ps aux | grep '[t]httpd:'
-The master and prefork workers are labelled individually. See README.md.
-
-Process display: on Linux, `ps aux | grep '[t]httpd:'` shows OpenSSH-style
-`[listener:PORT]` and `[privsep:PORT]` titles after startup. The configured
-port is shown automatically; no extra configuration is required.
+See README.md for the complete reference, ChangeLog for history,
+COPYING for the licence and AUTHORS for attribution.

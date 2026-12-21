@@ -1,4 +1,4 @@
-.TH thttpd 8 "29 February 2000"
+.TH thttpd 8 "21 December 2026" "2.26-L2K"
 .SH NAME
 thttpd - tiny/turbo/throttling HTTP server
 .SH SYNOPSIS
@@ -37,6 +37,10 @@ thttpd - tiny/turbo/throttling HTTP server
 .RB [ -D ]
 .SH DESCRIPTION
 .PP
+This manual covers the 2.26-L2K fork. README.md is the full current
+configuration and operating guide. Upstream options and historical
+examples below remain useful where consistent with the current guide.
+.PP
 .I thttpd
 is a simple, small, fast, and secure HTTP server.
 It doesn't have a lot of special features, but it suffices for most uses of
@@ -53,7 +57,7 @@ See below for details.
 .TP
 .B -p
 Specifies an alternate port number to listen on.
-The default is 80.
+The port must be specified; the supplied configuration uses 8080.
 The config-file option name for this flag is "port",
 and the config.h option is DEFAULT_PORT.
 .TP
@@ -88,8 +92,8 @@ to check that the resulting path stays within the original document tree.
 If you want to turn off this check and save some CPU time, you can use
 the -nos flag, however this is not recommended.
 Note, though, that if you are using the chroot option, the symlink
-checking is unnecessary and is turned off, so the safe way to save
-those CPU cycles is to use chroot.
+checking may normally be skipped for existing paths. In WordPress mode
+symlinks are still expanded to enforce the PHP media-directory policy.
 The config-file option names for this flag are "symlinkcheck" and "nosymlinkcheck".
 .TP
 .B -v
@@ -184,9 +188,11 @@ This is necessary when you want to run thttpd wrapped in a little shell
 script that restarts it if it exits.
 .SH "CONFIG-FILE"
 .PP
-All the command-line options can also be set in a config file.
-One advantage of using a config file is that the file can be changed,
-and thttpd will pick up the changes with a restart.
+Use /etc/thttpd/thttpd.conf or ./thttpd.conf, or select a file with -C.
+Port and protocol (ipv4, ipv6 or both) are required. Runtime configuration
+includes more options than the CLI; see README.md and thttpd.conf.
+On Linux, thttpd -s reload can adopt the full configuration using worker
+generation handover; a binary upgrade requires a restart.
 .PP
 The syntax of the config file is simple, a series of "option" or
 "option=value" separated by whitespace.
@@ -200,10 +206,11 @@ It becomes impossible for remote users to access any file
 outside of the initial directory.
 The restriction is inherited by child processes, so CGI programs get it too.
 This is a very strong security measure, and is recommended.
-The only downside is that only root can call chroot(), so this means
-the program must be started as root.
-However, the last thing it does during initialization is to
-give up root access by becoming another user, so this is safe.
+Only root can call chroot(). Root-launched startup in this fork requires
+chroot and a non-root user. All HTTP supervisors and workers must run
+unprivileged; Linux no_new_privs is mandatory. For chroot=0 start under
+an already unprivileged account. These controls do not replace filesystem
+permissions and service isolation.
 .PP
 The program can also be compile-time configured to always
 do a chroot(), without needing the -r flag.
@@ -555,12 +562,32 @@ This signal tells thttpd to generate the statistics syslog messages
 immediately, instead of waiting for the regular hourly update.
 .TP
 .B HUP
-This signal tells thttpd to close and re-open its (non-syslog) log file,
-for instance if you rotated the logs and want it to start using the
-new one.
+In a standalone worker this signal applies limited log/stat settings
+and reopens the file log. For native whole-configuration reload use
+thttpd -s reload with the managed master, standard configuration location
+and absolute PID file. Restart to install a new executable.
 This is a little tricky to set up correctly, for instance if you are using
 chroot() then the log file must be within the chroot tree, but it's
 definitely doable.
+.SH "SECURITY AND MEMORY (2.26-L2K)"
+.PP
+The 21 December 2026 source release includes seven review fixes and one
+additional symlink-resolution memory-safety fix. WordPress mode blocks
+PHP execution and source delivery in uploads/cache using normalized and
+symlink-resolved paths, including indexes. Generated directory listings
+escape dynamic text and send a restrictive Content-Security-Policy.
+Combined access logs escape untrusted fields; JSON logging is available.
+.PP
+The optional TLS frontend is a separate transparent relay. Its reserved
+backend peer 127.0.0.2 is never trusted for X-Forwarded-For. The TLS parent
+updates child accounting in its event loop. Upgrade both executables
+together. Replacement HTTP workers restore signal handlers and log settings.
+.PP
+Anonymous static snapshots default to an 8 MiB per-file ceiling and a
+64 MiB hard budget per worker, counting pinned maps. Other files stream
+from verified open descriptors using Linux sendfile or bounded portable
+reads. This is not a total process RAM limit. Publish files atomically.
+See README.md for build-time tuning, testing and operational limitations.
 .SH "SEE ALSO"
 redirect(8), ssi(8), makeweb(1), htpasswd(1), syslogtocern(8), weblog_parse(1), http_get(1)
 .SH THANKS

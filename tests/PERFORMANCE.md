@@ -200,3 +200,27 @@ The first adaptive revision regressed single-worker keep-alive at 100
 and 500 clients by 5.3% and 11.8%, respectively. The revised policy keeps
 the original single-worker path. Use repeated paired measurements against
 PR #62 to verify the regression is gone and the prefork tuning pays off.
+
+## Bounded static-file memory (merged PRs #66 and #67)
+
+Private static-file snapshots are limited to 8 MiB per file and a hard
+page-rounded 64 MiB per worker, including referenced snapshots. Larger files
+and requests that cannot fit after eviction stream from verified descriptors;
+Linux uses sendfile, with a bounded 64 KiB pread/write fallback elsewhere.
+The threshold is independent of the medium-file sendfile tuning above.
+
+After building, run:
+
+```sh
+python3 tests/test_static_memory.py
+python3 tests/test_security_review.py
+```
+
+The memory regression covers large Range requests, concurrent pinned
+snapshots, response integrity and truncation. Measure process RSS/anonymous
+RSS, file-descriptor usage, latency, throughput and socket errors under equal
+worker and concurrency settings. The per-worker budget is not a global memory
+limit. Prior comparative benchmark data reflects its historical revision;
+do not claim throughput improvements from memory bounding without measuring.
+The four-server benchmark also creates a unique temporary directory for
+each fixture to avoid collisions when the OS reuses an ephemeral port.
