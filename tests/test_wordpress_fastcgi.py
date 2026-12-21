@@ -7,7 +7,9 @@ server still has to fork, change directories and forward the complete reply.
 import os
 import pathlib
 import pwd
+import signal
 import socket
+import sys
 import subprocess
 import tempfile
 import threading
@@ -143,12 +145,17 @@ class WordPressFastCGITest(unittest.TestCase):
             ("wp-admin/index.php", "<?php echo 'admin'; ?>"),
             ("wp-content/uploads/secret.phtml", "PRIVATE_PHP_SOURCE"),
             ("wp-content/uploads/evil.php", "<?php echo 'should not run'; ?>"),
+            ("wp-content/uploads/index.php", "<?php echo 'protected index'; ?>"),
+            ("wp-content/cache/index.php", "<?php echo 'protected cache index'; ?>"),
+            ("wp-content/uploads/image.txt", "SAFE_MEDIA"),
         ):
             target = cls.site / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.parent.chmod(0o755)
             target.write_text(content)
             target.chmod(0o644)
+        (cls.site / "media").symlink_to("wp-content/uploads", target_is_directory=True)
+        (cls.site / "wp-content/uploads/root.php").symlink_to("../../index.php")
         cls.backend = FakeFPM(cls.root / "backend.sock")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -197,6 +204,8 @@ class WordPressFastCGITest(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.process.kill()
                 cls.process.wait()
+            if cls.process.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+                print(cls.process.stderr.read().decode(errors="replace"), file=sys.stderr)
             cls.process.stderr.close()
         if hasattr(cls, "backend"):
             cls.backend.close()
@@ -273,6 +282,24 @@ class WordPressFastCGITest(unittest.TestCase):
                 head, body = self.request(path)
                 self.assertNotIn(b"200", head.splitlines()[0])
                 self.assertNotIn(b"PRIVATE_PHP_SOURCE", body)
+
+    def test_protected_media_aliases_never_dispatch_to_fastcgi(self):
+        with self.backend.lock:
+            before = len(self.backend.observed)
+        for path in ("/wp-content//uploads/evil.php",
+                     "/wp-content/./uploads/evil.php",
+                     "/wp-content/uploads/", "/wp-content/cache/",
+                     "/media/evil.php", "/media/",
+                     "/wp-content/uploads/root.php"):
+            with self.subTest(path=path):
+                head, body = self.request(path)
+                self.assertIn(b"403", head.splitlines()[0])
+                self.assertNotIn(b"X-FPM-Checked: 1", head)
+        with self.backend.lock:
+            self.assertEqual(len(self.backend.observed), before)
+        head, body = self.request("/media/image.txt")
+        self.assertIn(b"200", head.splitlines()[0])
+        self.assertEqual(body, b"SAFE_MEDIA")
 
     def test_hidden_paths_not_rewritten(self):
         head, body = self.request("/.git/config")

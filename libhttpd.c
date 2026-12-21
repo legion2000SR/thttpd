@@ -1435,7 +1435,7 @@ static void strencode(char* to, int tosize, char* from) {
     int tolen;
 
     for (tolen = 0; *from != '\0' && tolen + 4 < tosize; ++from) {
-        if (isalnum(*from) || strchr("/_.-~", *from) != (char*) 0) {
+        if (isalnum((unsigned char)*from) || strchr("/_.-~", *from) != (char*) 0) {
             *to = *from;
             ++to;
             ++tolen;
@@ -1951,7 +1951,8 @@ expand_symlinks(char* path, char** restP, int no_symlink_check, int tildemapped)
 
         /* Insert the link contents in front of the rest of the filename. */
         if (restlen != 0) {
-            (void) strcpy(rest, r);
+            /* r points into rest and the remaining path may overlap. */
+            (void) memmove(rest, r, restlen + 1);
             httpd_realloc_str(&rest, &maxrest, restlen + linklen + 1);
             for (i = restlen; i >= 0; --i)
                 rest[i + linklen + 1] = rest[i];
@@ -2045,6 +2046,8 @@ void httpd_reset_request(httpd_conn* hc) {
     hc->file_address = (char*) 0;
     hc->sendfile_fd = -1;
     hc->sendfile_fd_borrowed = 0;
+    hc->stream_file = 0;
+    hc->stream_buffered = 0;
 }
 
 int httpd_get_conn(httpd_server* hs, int listen_fd, httpd_conn* hc) {
@@ -2629,7 +2632,8 @@ int httpd_parse_request(httpd_conn* hc) {
     /* Expand all symbolic links in the filename.  This also gives us
      ** any trailing non-existing components, for pathinfo.
      */
-    cp = expand_symlinks(hc->expnfilename, &pi, hc->hs->no_symlink_check,
+    cp = expand_symlinks(hc->expnfilename, &pi,
+            hc->hs->no_symlink_check && !cfg_wordpress_rewrite,
             hc->tildemapped);
     if (cp == (char*) 0) {
         httpd_send_err(hc, 500, err500title, "", err500form, hc->encodedurl);
@@ -2710,7 +2714,7 @@ static void de_dotdot(char* file) {
     while ((cp = strstr(file, "//")) != (char*) 0) {
         for (cp2 = cp + 2; *cp2 == '/'; ++cp2)
             continue;
-        (void) strcpy(cp + 1, cp2);
+        (void) memmove(cp + 1, cp2, strlen(cp2) + 1);
     }
 
     /* Remove leading ./ and any /./ sequences. */
@@ -2945,6 +2949,26 @@ static void cgi_kill(ClientData client_data, struct timeval* nowP) {
 
 #ifdef GENERATE_INDEXES
 
+/* Escape HTML text before emitting it, applying limits to input bytes
+ * rather than truncating an already-escaped entity. */
+static void index_html_text(FILE* fp, const char* text, size_t limit) {
+    while (*text && limit--) {
+        switch (*text) {
+        case '&': fputs("&amp;", fp); break;
+        case '<': fputs("&lt;", fp); break;
+        case '>': fputs("&gt;", fp); break;
+        case '"': fputs("&quot;", fp); break;
+        case '\'': fputs("&#39;", fp); break;
+        default: fputc((unsigned char)*text, fp); break;
+        }
+        ++text;
+    }
+}
+
+static char index_security_headers[] =
+    "Content-Security-Policy: default-src 'none'; base-uri 'none'; "
+    "form-action 'none'; frame-ancestors 'none'\r\n";
+
 /* qsort comparison routine */
 static int name_compare(const void* v1, const void* v2) {
     const char** c1 = (const char**) v1;
@@ -2988,7 +3012,7 @@ static int ls(httpd_conn* hc) {
 
     if (hc->method == METHOD_HEAD) {
         closedir(dirp);
-        send_mime(hc, 200, ok200title, "", "", "text/html; charset=%s",
+        send_mime(hc, 200, ok200title, "", index_security_headers, "text/html; charset=%s",
                 (off_t) - 1, hc->sb.st_mtime);
     } else if (hc->method == METHOD_GET) {
         if (hc->hs->cgi_limit != 0 && hc->hs->cgi_count >= hc->hs->cgi_limit) {
@@ -3012,7 +3036,7 @@ static int ls(httpd_conn* hc) {
             /* Child process. */
             sub_process = 1;
             httpd_unlisten(hc->hs);
-            send_mime(hc, 200, ok200title, "", "", "text/html; charset=%s",
+            send_mime(hc, 200, ok200title, "", index_security_headers, "text/html; charset=%s",
                     (off_t) - 1, hc->sb.st_mtime);
             httpd_write_response(hc);
 
@@ -3044,17 +3068,20 @@ static int ls(httpd_conn* hc) {
 \n\
   <head>\n\
     <meta http-equiv=\"Content-type\" content=\"text/html;charset=UTF-8\">\n\
-    <title>Index of %.80s</title>\n\
+    <title>Index of ");
+            index_html_text(fp, hc->encodedurl, 80);
+            (void) fprintf(fp, "</title>\n\
   </head>\n\
 \n\
   <body bgcolor=\"#99cc99\" text=\"#000000\" link=\"#2020ff\" vlink=\"#4040cc\">\n\
 \n\
-    <h2>Index of %.80s</h2>\n\
+    <h2>Index of ");
+            index_html_text(fp, hc->encodedurl, 80);
+            (void) fprintf(fp, "</h2>\n\
 \n\
     <pre>\n\
 mode  links    bytes  last-changed  name\n\
-    <hr>",
-                    hc->encodedurl, hc->encodedurl);
+    <hr>");
 
             /* Read in names. */
             nnames = 0;
@@ -3212,10 +3239,16 @@ mode  links    bytes  last-changed  name\n\
 
                 /* And print. */
                 (void) fprintf(fp,
-                        "%s %3ld  %10lld  %s  <a href=\"/%.500s%s\">%.80s</a>%s%s%s\n",
+                        "%s %3ld  %10lld  %s  <a href=\"/",
                         modestr, (long) lsb.st_nlink, (long long) lsb.st_size,
-                        timestr, encrname, S_ISDIR(sb.st_mode) ? "/" : "",
-                        nameptrs[i], linkprefix, lnk, fileclass);
+                        timestr);
+                index_html_text(fp, encrname, strlen(encrname));
+                (void) fprintf(fp, "%s\">", S_ISDIR(sb.st_mode) ? "/" : "");
+                index_html_text(fp, nameptrs[i], 80);
+                (void) fprintf(fp, "</a>%s", linkprefix);
+                index_html_text(fp, lnk, strlen(lnk));
+                index_html_text(fp, fileclass, strlen(fileclass));
+                fputc('\n', fp);
             }
 
             (void) fprintf(fp, "    </pre>\n  </body>\n</html>\n");
@@ -3991,6 +4024,30 @@ static int wordpress_safe_target(const char *uri)
     return !php_is_script_path(uri);
 }
 
+/* Check complete path components, with or without a vhost/root prefix.
+ * The logical path catches aliases out of a protected directory; the
+ * resolved filename also catches normalized paths and aliases into it. */
+static int wordpress_media_path(const char *path)
+{
+    const char *p = path;
+
+    /* Match complete components also on case-insensitive filesystems. */
+    while (*p) {
+        if (strncasecmp(p, "wp-content/", 11) == 0) {
+            const char *dir = p + 11;
+            if (strncasecmp(dir, "uploads", 7) == 0 &&
+                (dir[7] == '/' || dir[7] == '\0'))
+                return 1;
+            if (strncasecmp(dir, "cache", 5) == 0 &&
+                (dir[5] == '/' || dir[5] == '\0'))
+                return 1;
+        }
+        while (*p && *p != '/') ++p;
+        while (*p == '/') ++p;
+    }
+    return 0;
+}
+
 static int wordpress_front_controller(httpd_conn *hc)
 {
 #if PHP_ENABLED
@@ -4154,7 +4211,8 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
         /* Got an index file.  Expand symlinks again.  More pathinfo means
          ** something went wrong.
          */
-        cp = expand_symlinks(indexname, &pi, hc->hs->no_symlink_check,
+        cp = expand_symlinks(indexname, &pi,
+                hc->hs->no_symlink_check && !cfg_wordpress_rewrite,
                 hc->tildemapped);
         if (cp == (char*) 0 || pi[0] != '\0') {
             httpd_send_err(hc, 500, err500title, "", err500form,
@@ -4217,22 +4275,21 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
     if (!check_referrer(hc))
         return -1;
 
-    /* PHP files must never be returned as static content.  This guard is
-     * deliberately independent of CGI_PATTERN and executable permissions.
-     * Until a vetted FastCGI dispatcher is integrated, deny access rather
-     * than risk exposing application source code. */
+    /* Reject PHP in WordPress user-writable directories even when requested
+     * through a normalized URL, directory index or symlink. PHP-like files
+     * must never be returned as static source, independently of CGI_PATTERN
+     * and executable permissions. */
+    if (cfg_wordpress_rewrite &&
+        (php_is_script_path(hc->expnfilename) ||
+         php_is_script_path(hc->origfilename)) &&
+        (wordpress_media_path(hc->expnfilename) ||
+         wordpress_media_path(hc->origfilename))) {
+        httpd_send_err(hc, 403, err403title, "",
+            ERROR_FORM(err403form, "PHP execution forbidden for %.80s.\n"),
+            hc->encodedurl);
+        return -1;
+    }
     if (php_is_script_path(hc->expnfilename)) {
-        /* In WordPress mode PHP files in user-writable media directories
-         * must never execute or be served as source, even if a bad upload
-         * extension policy lets one reach the filesystem. */
-        if (cfg_wordpress_rewrite &&
-            (strstr(hc->decodedurl, "/wp-content/uploads/") != NULL ||
-             strstr(hc->decodedurl, "/wp-content/cache/") != NULL)) {
-            httpd_send_err(hc, 403, err403title, "",
-                ERROR_FORM(err403form, "PHP execution forbidden for %.80s.\n"),
-                hc->encodedurl);
-            return -1;
-        }
         if (httpd_static_only_host(hc)) {
             httpd_send_err(hc, 403, err403title, "",
                 ERROR_FORM(err403form, "Script execution or POST is disabled for this virtual host: %.80s.\n"),
@@ -4318,8 +4375,15 @@ static int really_start_request(httpd_conn* hc, struct timeval* nowP) {
         send_mime(hc, 304, err304title, hc->encodings, "", hc->type,
                 (off_t) - 1, hc->sb.st_mtime);
     } else {
-        hc->file_address = mmc_map(hc->expnfilename, &(hc->sb), nowP);
-        if (hc->file_address == (char*) 0) {
+        int stream_required;
+        hc->file_address = mmc_map(hc->expnfilename, &(hc->sb), nowP,
+                                  &stream_required);
+        if (stream_required) {
+            hc->sendfile_fd = mmc_open_verified(hc->expnfilename, &hc->sb);
+            if (hc->sendfile_fd >= 0)
+                hc->stream_file = 1;
+        }
+        if (hc->file_address == (char*) 0 && !hc->stream_file) {
             httpd_send_err(hc, 500, err500title, "", err500form,
                     hc->encodedurl);
             return -1;
@@ -4371,6 +4435,30 @@ json_log_escape(const char* source, char* dest, size_t capacity)
     dest[used] = '\0';
 }
 
+/* Combined logs retain their field layout. Use conventional backslash
+ * escapes for quotes/backslashes and hex escapes for controls and bytes
+ * outside printable ASCII. Unquoted tokens cannot contain whitespace. */
+static void
+combined_log_escape(const char* source, char* dest, size_t limit, int token)
+{
+    static const char digits[] = "0123456789abcdef";
+    const unsigned char* p = (const unsigned char*)(source ? source : "");
+    while (*p && limit--) {
+        unsigned char c = *p++;
+        if (c == '"' || c == '\\') {
+            *dest++ = '\\';
+            *dest++ = (char)c;
+        } else if (c < 0x20 || c >= 0x7f || (token && c == ' ')) {
+            *dest++ = '\\';
+            *dest++ = 'x';
+            *dest++ = digits[c >> 4];
+            *dest++ = digits[c & 15];
+        } else
+            *dest++ = (char)c;
+    }
+    *dest = '\0';
+}
+
 static int structured_access_logs = 0;
 
 void httpd_set_structured_logs(int enabled)
@@ -4382,6 +4470,9 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
     char* ru;
     char url[305];
     char bytes[40];
+    char safe_client[4*80+1], safe_user[4*80+1], safe_method[4*80+1];
+    char safe_url[4*300+1], safe_proto[4*80+1];
+    char safe_referrer[4*200+1], safe_agent[4*200+1];
 
     if (hc->hs->no_log)
         return;
@@ -4444,6 +4535,15 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
     else
         (void) strcpy(bytes, "-");
 
+    combined_log_escape(hc->forwarded_ip_valid ? hc->forwarded_ip :
+                        httpd_ntoa(&hc->client_addr), safe_client, 80, 1);
+    combined_log_escape(ru, safe_user, 80, 1);
+    combined_log_escape(httpd_method_str(hc->method), safe_method, 80, 1);
+    combined_log_escape(url, safe_url, hc->hs->logfp ? 300 : 200, 1);
+    combined_log_escape(hc->protocol, safe_proto, 80, 1);
+    combined_log_escape(hc->referrer, safe_referrer, 200, 0);
+    combined_log_escape(hc->useragent, safe_agent, 200, 0);
+
     /* Logfile or syslog? */
     if (hc->hs->logfp != (FILE*) 0) {
         time_t now;
@@ -4481,19 +4581,17 @@ static void make_log_entry(httpd_conn* hc, struct timeval* nowP) {
                 zone);
         /* And write the log entry. */
         (void) fprintf(hc->hs->logfp,
-                "%.80s - %.80s [%s] \"%.80s %.300s %.80s\" %d %s \"%.200s\" \"%.200s\"\n",
-                (hc->forwarded_ip_valid ? hc->forwarded_ip : httpd_ntoa(&hc->client_addr)), ru, date,
-                httpd_method_str(hc->method), url, hc->protocol, hc->status,
-                bytes, hc->referrer, hc->useragent);
+                "%s - %s [%s] \"%s %s %s\" %d %s \"%s\" \"%s\"\n",
+                safe_client, safe_user, date, safe_method, safe_url, safe_proto,
+                hc->status, bytes, safe_referrer, safe_agent);
 #ifdef FLUSH_LOG_EVERY_TIME
         (void) fflush(hc->hs->logfp);
 #endif
     } else
         syslog(LOG_INFO,
-                "%.80s - %.80s \"%.80s %.200s %.80s\" %d %s \"%.200s\" \"%.200s\"",
-                (hc->forwarded_ip_valid ? hc->forwarded_ip : httpd_ntoa(&hc->client_addr)), ru, httpd_method_str(hc->method),
-                url, hc->protocol, hc->status, bytes, hc->referrer,
-                hc->useragent);
+                "%s - %s \"%s %s %s\" %d %s \"%s\" \"%s\"",
+                safe_client, safe_user, safe_method, safe_url, safe_proto,
+                hc->status, bytes, safe_referrer, safe_agent);
 }
 
 /* Returns 1 if ok to serve the url, 0 if not. */

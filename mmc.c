@@ -88,6 +88,7 @@ typedef struct MapStruct {
     ino_t ino;
     dev_t dev;
     off_t size;
+    size_t charge; /* page-rounded allocation, including empty entries */
     time_t ct;
     int refcount;
     time_t reftime;
@@ -109,6 +110,7 @@ static int hash_size;
 static unsigned int hash_mask;
 static time_t expire_age = DEFAULT_EXPIRE_AGE;
 static off_t mapped_bytes = 0;
+static size_t snapshot_bytes = 0;
 
 /* Forwards. */
 static void panic(void);
@@ -118,12 +120,48 @@ static int add_hash(Map* m);
 static Map* find_hash(ino_t ino, dev_t dev, off_t size, time_t ct);
 static unsigned int hash(ino_t ino, dev_t dev, off_t size, time_t ct);
 
+int mmc_open_verified(const char* filename, const struct stat* expected) {
+    struct stat opened;
+    int fd = open(filename, O_RDONLY | O_NONBLOCK
+#ifdef O_CLOEXEC
+                  | O_CLOEXEC
+#endif
+                  );
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode) ||
+        opened.st_dev != expected->st_dev || opened.st_ino != expected->st_ino ||
+        opened.st_size != expected->st_size ||
+        opened.st_mtime != expected->st_mtime || opened.st_ctime != expected->st_ctime) {
+        (void)close(fd);
+        errno = EAGAIN;
+        return -1;
+    }
+    return fd;
+}
+
+/* Account for page rounding before allocating or touching anonymous
+ * memory. Charge even empty files a page to bound cache-entry growth. */
+static size_t snapshot_charge(size_t size) {
+    static size_t page_size = 0;
+    if (page_size == 0) {
+        long page = sysconf(_SC_PAGESIZE);
+        page_size = page > 0 ? (size_t)page : 4096U;
+    }
+    if (size == 0) return page_size;
+    if (size > (size_t)-1 - (page_size - 1)) return (size_t)-1;
+    return ((size + page_size - 1) / page_size) * page_size;
+}
+
 void*
-mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
+mmc_map(char* filename, struct stat* sbP, struct timeval* nowP,
+        int* stream_required) {
     time_t now;
     struct stat sb;
     Map* m;
     int fd;
+    size_t charge;
+    *stream_required = 0;
 
     /* Stat the file, if necessary. */
     if (sbP != (struct stat*) 0)
@@ -133,6 +171,20 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
             syslog(LOG_ERR, "stat - %m");
             return (void*) 0;
         }
+    }
+
+    /* Never snapshot a huge file, including for a small Range request. */
+    if (!S_ISREG(sb.st_mode) || sb.st_size < 0)
+        return NULL;
+    if ((off_t)(size_t)sb.st_size != sb.st_size ||
+        (size_t)sb.st_size > THTTPD_SNAPSHOT_FILE_LIMIT) {
+        *stream_required = 1;
+        return NULL;
+    }
+    charge = snapshot_charge((size_t)sb.st_size);
+    if (charge > THTTPD_SNAPSHOT_WORKER_LIMIT) {
+        *stream_required = 1;
+        return NULL;
     }
 
     /* Get the current time, if necessary. */
@@ -154,31 +206,27 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
         return m->addr;
     }
 
-    /* Open the file. */
-    fd = open(filename, O_RDONLY | O_NONBLOCK
-#ifdef O_CLOEXEC
-              | O_CLOEXEC
-#endif
-              );
-    if (fd < 0) {
-        syslog(LOG_ERR, "open - %m");
-        return (void*) 0;
+    /* Evict only unpinned entries under pressure; active responses may
+     * not lose their backing storage. If all space is pinned, stream
+     * this file instead of exceeding the hard budget. */
+    if (charge > THTTPD_SNAPSHOT_WORKER_LIMIT - snapshot_bytes) {
+        Map** link = &maps;
+        while (*link && charge > THTTPD_SNAPSHOT_WORKER_LIMIT - snapshot_bytes) {
+            if ((*link)->refcount == 0)
+                really_unmap(link);
+            else
+                link = &(*link)->next;
+        }
+        if (charge > THTTPD_SNAPSHOT_WORKER_LIMIT - snapshot_bytes) {
+            *stream_required = 1;
+            return NULL;
+        }
     }
 
-    /* A file may have changed between stat() and open().  In particular,
-     ** never map a FIFO or device supplied in place of a regular file.
-     */
-    {
-        struct stat opened_sb;
-        if (fstat(fd, &opened_sb) != 0 || !S_ISREG(opened_sb.st_mode) ||
-            opened_sb.st_dev != sb.st_dev || opened_sb.st_ino != sb.st_ino ||
-            opened_sb.st_size != sb.st_size ||
-            opened_sb.st_mtime != sb.st_mtime ||
-            opened_sb.st_ctime != sb.st_ctime) {
-            (void) close(fd);
-            syslog(LOG_ERR, "file changed or is not regular during map");
-            return (void*) 0;
-        }
+    fd = mmc_open_verified(filename, &sb);
+    if (fd < 0) {
+        syslog(LOG_ERR, "open verified file - %m");
+        return NULL;
     }
 
     /* Find a free Map entry or make a new one. */
@@ -200,6 +248,7 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
     m->ino = sb.st_ino;
     m->dev = sb.st_dev;
     m->size = sb.st_size;
+    m->charge = charge;
     m->ct = sb.st_ctime;
     m->refcount = 1;
     m->reftime = now;
@@ -320,6 +369,7 @@ mmc_map(char* filename, struct stat* sbP, struct timeval* nowP) {
 
     /* Update the total byte count. */
     mapped_bytes += m->size;
+    snapshot_bytes += m->charge;
 
     /* And return the address. */
     return m->addr;
@@ -393,7 +443,7 @@ void mmc_cleanup(struct timeval* nowP) {
     /* Adjust the age limit if there are too many bytes mapped, or
      ** too many or too few files mapped.
      */
-    if (mapped_bytes > DESIRED_MAX_MAPPED_BYTES)
+    if (snapshot_bytes > (size_t)DESIRED_MAX_MAPPED_BYTES)
         expire_age = MAX( ( expire_age * 2 ) / 3, DEFAULT_EXPIRE_AGE / 10 );
     else if (map_count > DESIRED_MAX_MAPPED_FILES)
         expire_age = MAX( ( expire_age * 2 ) / 3, DEFAULT_EXPIRE_AGE / 10 );
@@ -447,6 +497,7 @@ static void really_unmap(Map** mm) {
     }
     /* Update the total byte count. */
     mapped_bytes -= m->size;
+    snapshot_bytes -= m->charge;
     /* And move the Map to the free list. */
     *mm = m->next;
     --map_count;
@@ -564,9 +615,11 @@ static unsigned int hash(ino_t ino, dev_t dev, off_t size, time_t ct) {
 /* Generate debugging statistics syslog message. */
 void mmc_logstats(long secs) {
     syslog(LOG_NOTICE,
-            "  map cache - %d allocated, %d active (%lld bytes), %d free;"
+            "  map cache - %d allocated, %d active (%lld file bytes; "
+            "%zu/%zu snapshot budget bytes), %d free;"
             " hash size: %d; expire age: %ld",
-            alloc_count, map_count, (long long) mapped_bytes, free_count,
+            alloc_count, map_count, (long long) mapped_bytes,
+            snapshot_bytes, (size_t)THTTPD_SNAPSHOT_WORKER_LIMIT, free_count,
             hash_size, expire_age);
     if (map_count + free_count != alloc_count)
         syslog(LOG_ERR, "map counts don't add up!");

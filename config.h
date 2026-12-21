@@ -306,12 +306,10 @@
 */
 #define DESIRED_MAX_MAPPED_FILES 1000
 
-/* CONFIGURE: The mmap cache also tries to keep the total mapped bytes
-** below this number, so you don't run out of address space.  Again
-** it's not a hard limit, thttpd will go over it if you really are
-** accessing a bunch of large files.
+/* Soft cache-expiration target. A separate hard page-rounded snapshot
+** budget (THTTPD_SNAPSHOT_WORKER_LIMIT in mmc.h) controls admission.
 */
-#define DESIRED_MAX_MAPPED_BYTES 1000000000
+#define DESIRED_MAX_MAPPED_BYTES (32U * 1024U * 1024U)
 
 
 /* You almost certainly don't want to change anything below here. */

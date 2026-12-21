@@ -35,11 +35,24 @@
 #endif
 #define THTTPD_MEDIUM_SENDFILE_THRESHOLD (64 * 1024)
 
-/* Returns an mmap()ed area for the given file, or (void*) 0 on errors.
-** If you have a stat buffer on the file, pass it in, otherwise pass 0.
-** Same for the current time.
-*/
-void* mmc_map( char* filename, struct stat* sbP, struct timeval* nowP );
+/* Hard limits for process-private static response snapshots. Files larger
+ * than the per-file limit, or files that do not fit the worker budget,
+ * are served from a verified open descriptor instead. */
+#ifndef THTTPD_SNAPSHOT_FILE_LIMIT
+#define THTTPD_SNAPSHOT_FILE_LIMIT (8U * 1024U * 1024U)
+#endif
+#ifndef THTTPD_SNAPSHOT_WORKER_LIMIT
+#define THTTPD_SNAPSHOT_WORKER_LIMIT (64U * 1024U * 1024U)
+#endif
+
+/* Open a regular file and verify its identity against the authorised stat.
+ * Caller owns the returned fd. Returns -1 on error. */
+int mmc_open_verified(const char* filename, const struct stat* expected);
+
+/* Returns a pinned snapshot or NULL. On budget rejection only, sets
+ * *stream_required to 1; all other failures leave it zero. */
+void* mmc_map(char* filename, struct stat* sbP, struct timeval* nowP,
+              int* stream_required);
 
 /* Done with an mmap()ed area that was returned by mmc_map().
 ** If you have a stat buffer on the file, pass it in, otherwise pass 0.

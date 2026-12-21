@@ -39,11 +39,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential clang python3 autoconf automake libtool libtool-bin
+        run: sudo apt-get update && sudo apt-get install -y build-essential clang python3 autoconf automake libtool libtool-bin libssl-dev openssl
       - name: Regenerate Autotools files
         run: autoreconf -fiv
       - name: Configure
-        run: CC=${{ matrix.compiler }} bash ./configure
+        run: CC=${{ matrix.compiler }} bash ./configure --with-openssl
       - name: Build
         run: make -j2
       - name: Epoll batch and descriptor reuse test
@@ -58,10 +58,14 @@ jobs:
         run: python3 tests/test_http11_concurrency.py
       - name: TCP cork large sendfile regression
         run: python3 tests/test_sendfile_cork.py
+      - name: Bounded static snapshot memory and streamed file regression
+        run: python3 tests/test_static_memory.py
       - name: WordPress FastCGI integration (mock backend)
         run: python3 tests/test_wordpress_fastcgi.py
       - name: Stage 2 structured logging and vhost controls
         run: python3 tests/test_stage2_administration.py
+      - name: Security review regressions including live TLS frontend
+        run: python3 tests/test_security_review.py
       - name: Native full configuration reload integration
         run: python3 tests/test_full_reload.py
       - name: Reload virtual hosts, PHP, workers and security settings
@@ -145,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential python3 autoconf automake libtool libtool-bin
+        run: sudo apt-get update && sudo apt-get install -y build-essential python3 autoconf automake libtool libtool-bin libssl-dev openssl
       - name: Regenerate Autotools files
         run: autoreconf -fiv
       - name: Configure with sanitizers
@@ -153,7 +157,7 @@ jobs:
           CC: gcc
           CFLAGS: -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
           LDFLAGS: -fsanitize=address,undefined
-        run: bash ./configure
+        run: bash ./configure --with-openssl
       - name: Build with sanitizers
         run: make -j2
       - name: Epoll batch and fd reuse with sanitizers
@@ -168,10 +172,14 @@ jobs:
         run: python3 tests/test_http11_concurrency.py
       - name: TCP cork large sendfile with sanitizers
         run: python3 tests/test_sendfile_cork.py
+      - name: Bounded static snapshot memory and streamed file regression with sanitizers
+        run: python3 tests/test_static_memory.py
       - name: WordPress FastCGI integration with sanitizers
         run: python3 tests/test_wordpress_fastcgi.py
       - name: Stage 2 administration regression with sanitizers
         run: python3 tests/test_stage2_administration.py
+      - name: Security review regressions including TLS with sanitizers
+        run: python3 tests/test_security_review.py
       - name: Native full reload with sanitizers
         run: python3 tests/test_full_reload.py
       - name: Reload configuration domains with sanitizers

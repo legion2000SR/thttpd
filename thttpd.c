@@ -1427,7 +1427,27 @@ int main(int argc, char** argv) {
                             syslog(LOG_CRIT, "worker restart limit exceeded; stopping");
                             shutting_down = 1;
                         } else {
-                            pid_t child = fork();
+                            pid_t child;
+                            sigset_t worker_signals, saved_signals;
+                            /* A replacement inherits supervisor dispositions.
+                             * Block those signals across fork until the child
+                             * has restored the worker handlers. */
+                            sigemptyset(&worker_signals);
+                            sigaddset(&worker_signals, SIGHUP);
+                            sigaddset(&worker_signals, SIGTERM);
+                            sigaddset(&worker_signals, SIGINT);
+                            sigaddset(&worker_signals, SIGCHLD);
+                            sigaddset(&worker_signals, SIGUSR1);
+                            sigaddset(&worker_signals, SIGUSR2);
+                            sigaddset(&worker_signals, SIGALRM);
+                            sigaddset(&worker_signals, SIGWINCH);
+                            if (sigprocmask(SIG_BLOCK, &worker_signals,
+                                            &saved_signals) < 0) {
+                                syslog(LOG_CRIT, "could not block worker signals - %m");
+                                shutting_down = 1;
+                                break;
+                            }
+                            child = fork();
                             if (child == 0) {
                                 worker_slot = i;
                                 if (metrics_fd >= 0) { (void)close(metrics_fd); metrics_fd = -1; }
@@ -1436,12 +1456,24 @@ int main(int argc, char** argv) {
                                 signal(SIGTERM, handle_term);
                                 signal(SIGINT, handle_term);
                                 signal(SIGCHLD, handle_chld);
+                                signal(SIGHUP, handle_hup);
                                 signal(SIGALRM, handle_alrm);
                                 signal(SIGUSR1, handle_usr1);
                                 signal(SIGUSR2, handle_usr2);
+                                signal(SIGWINCH, SIG_DFL);
+                                httpd_set_structured_logs(structured_access_logs);
+                                /* The supervisor may hold an old logfile fd
+                                 * after rotation. Reopen in the worker loop. */
+                                got_hup = 1;
+                                if (sigprocmask(SIG_SETMASK, &saved_signals, NULL) < 0)
+                                    _exit(1);
                                 (void) alarm(OCCASIONAL_TIME * 3);
                                 if (fdwatch_after_fork() < 0) _exit(1);
                                 goto worker_event_loop;
+                            }
+                            if (sigprocmask(SIG_SETMASK, &saved_signals, NULL) < 0) {
+                                syslog(LOG_CRIT, "could not restore supervisor signals - %m");
+                                shutting_down = 1;
                             }
                             if (child > 0) {
                                 children[i] = child;
@@ -2818,7 +2850,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
     /* Handled responses (including CGI) may still need low-latency
      * socket writes. Static-file responses choose TCP_NODELAY only after
      * determining whether a verified sendfile can use TCP_CORK. */
-    if (hc->file_address == (char*) 0) {
+    if (hc->file_address == (char*) 0 && !hc->stream_file) {
         int on = 1;
         (void) setsockopt(hc->conn_fd, IPPROTO_TCP, TCP_NODELAY,
                           (char*) &on, sizeof(on));
@@ -2834,7 +2866,7 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         c->end_byte_index = hc->bytes_to_send;
 
     /* Check if it's already handled. */
-    if (hc->file_address == (char*) 0) {
+    if (hc->file_address == (char*) 0 && !hc->stream_file) {
         int tind;
         /* HEAD has a complete, length-delimited static response but no
          * file body. Send its headers nonblocking before reusing the fd. */
@@ -2960,6 +2992,25 @@ static void handle_read(connecttab* c, struct timeval* tvP) {
         clear_connection(c, tvP);
 }
 
+/* Portable bounded fallback for streamed files. No mapping of the file
+ * and no per-connection body buffer: partial writes simply re-read at
+ * the next unsent offset. EOF before the promised length is an error,
+ * so a truncated response can never become a reusable connection. */
+static int stream_write(httpd_conn* hc, off_t offset, size_t count) {
+    char buf[64 * 1024];
+    ssize_t n;
+    if (count > sizeof(buf))
+        count = sizeof(buf);
+    n = pread(hc->sendfile_fd, buf, count, offset);
+    if (n == 0 && count != 0) {
+        errno = EIO;
+        return -1;
+    }
+    if (n <= 0)
+        return (int)n;
+    return (int)write(hc->conn_fd, buf, (size_t)n);
+}
+
 static void handle_send(connecttab* c, struct timeval* tvP) {
     size_t max_bytes;
     size_t sent_in_batch = 0;
@@ -2984,7 +3035,8 @@ send_more:
      * inode and size that were authorised and mapped for this request.
      */
 #ifdef __linux__
-    if (hc->responselen == 0 && hc->sendfile_fd >= 0) {
+    if (hc->responselen == 0 && hc->sendfile_fd >= 0 &&
+        !hc->stream_buffered) {
         off_t offset = c->next_byte_index;
         size_t count = MIN(c->end_byte_index - c->next_byte_index, max_bytes);
         /* Bound each syscall so a busy connection cannot monopolise a worker. */
@@ -2997,23 +3049,33 @@ send_more:
         }
         if (sz < 0 && (errno == EINVAL || errno == ENOSYS ||
                        errno == EOPNOTSUPP)) {
-            if (!hc->sendfile_fd_borrowed)
-                (void) close(hc->sendfile_fd);
-            hc->sendfile_fd = -2;
-            hc->sendfile_fd_borrowed = 0;
-            /* Fall back to the already authorised mmap. */
-            sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
-                       MIN(c->end_byte_index - c->next_byte_index, max_bytes));
+            if (hc->stream_file) {
+                /* Keep the verified descriptor: a streamed response has
+                 * no snapshot to fall back to. */
+                hc->stream_buffered = 1;
+                sz = stream_write(hc, c->next_byte_index, count);
+            } else {
+                if (!hc->sendfile_fd_borrowed)
+                    (void) close(hc->sendfile_fd);
+                hc->sendfile_fd = -2;
+                hc->sendfile_fd_borrowed = 0;
+                sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
+                           MIN(c->end_byte_index - c->next_byte_index, max_bytes));
+            }
         }
     } else
 #endif
     if (hc->responselen == 0) {
-        sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
-                   MIN(c->end_byte_index - c->next_byte_index, max_bytes));
+        if (hc->stream_file)
+            sz = stream_write(hc, c->next_byte_index,
+                              MIN(c->end_byte_index - c->next_byte_index, max_bytes));
+        else
+            sz = write(hc->conn_fd, &(hc->file_address[c->next_byte_index]),
+                       MIN(c->end_byte_index - c->next_byte_index, max_bytes));
     } else {
         if (hc->file_address == (char*) 0) {
-            /* Static HEAD: response headers only, no pointer arithmetic
-             * against a null mapped file and no response body. */
+            /* Static HEAD or descriptor-streamed body: write headers
+             * without pointer arithmetic against a null mapped file. */
             sz = write(hc->conn_fd, hc->response, hc->responselen);
         } else {
 #ifdef __linux__
@@ -3154,7 +3216,7 @@ send_more:
 #ifdef __linux__
     /* One dispatch is limited to four nonblocking sendfile calls / 1 MiB.
      * EAGAIN and EINTR still hand control back to epoll immediately. */
-    if (hc->sendfile_fd >= 0 && hc->responselen == 0 &&
+    if (hc->sendfile_fd >= 0 && !hc->stream_buffered && hc->responselen == 0 &&
         c->max_limit == THROTTLE_NOLIMIT &&
         c->conn_state == CNST_SENDING &&
         c->next_byte_index < c->end_byte_index &&

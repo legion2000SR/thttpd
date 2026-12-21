@@ -30,7 +30,8 @@
 #define TIMEOUT_MS 30000
 static int io_timeout_ms = TIMEOUT_MS;
 #define MAX_CHILDREN 128
-static volatile sig_atomic_t children = 0;
+static int children = 0;
+static volatile sig_atomic_t child_notify_fd = -1;
 #if DDOS_ENABLED
 typedef struct { pid_t pid; char ip[64]; } child_entry;
 static child_entry active_children[MAX_CHILDREN];
@@ -58,19 +59,39 @@ static int allow_ip(const char* ip, time_t now) {
     ++e->count; return 1;
 }
 #endif
-static void reap(int unused) {
-    int saved = errno, status;
+/* The signal handler only wakes the event loop. All child-table changes
+ * happen in the parent, after fork registration, so early child exits
+ * cannot corrupt counts or leave stale per-IP entries. */
+static void notify_child_exit(int unused) {
+    int saved = errno;
+    char byte = 1;
+    int fd = (int)child_notify_fd;
     (void)unused;
-    { pid_t pid;
-    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
-        if (children > 0) --children;
-#if DDOS_ENABLED
-        { int i; for (i = 0; i < MAX_CHILDREN; ++i)
-            if (active_children[i].pid == pid) { active_children[i].pid = 0; break; } }
-#endif
-    }
+    if (fd >= 0) {
+        /* A full pipe already guarantees a wakeup. */
+        ssize_t written;
+        do { written = write(fd, &byte, 1); } while (written < 0 && errno == EINTR);
     }
     errno = saved;
+}
+
+static void reap_children(void) {
+    int status;
+    pid_t pid;
+    do {
+        pid = waitpid(-1, &status, WNOHANG);
+        if (pid > 0) {
+            if (children > 0) --children;
+#if DDOS_ENABLED
+            int i;
+            for (i = 0; i < MAX_CHILDREN; ++i)
+                if (active_children[i].pid == pid) {
+                    active_children[i].pid = 0;
+                    break;
+                }
+#endif
+        }
+    } while (pid > 0 || (pid < 0 && errno == EINTR));
 }
 static int nonblock(int fd) {
     int f = fcntl(fd, F_GETFL, 0);
@@ -82,6 +103,29 @@ static int wait_for(int fd, short events) {
     do { r = poll(&p, 1, io_timeout_ms); } while (r < 0 && errno == EINTR);
     return r > 0 && (p.revents & (events | POLLERR | POLLHUP));
 }
+/* Unlike an HTTP-aware reverse proxy, this raw relay must never be
+ * regarded as a trusted XFF hop. Bind every outgoing connection to the
+ * reserved loopback source. Do not fall back to the ordinary 127.0.0.1. */
+static int bind_relay_source(int fd) {
+    struct sockaddr_in local;
+    memset(&local, 0, sizeof local);
+    local.sin_family = AF_INET;
+    if (inet_pton(AF_INET, THTTPD_TLS_RELAY_SOURCE, &local.sin_addr) != 1)
+        return -1;
+    return bind(fd, (struct sockaddr*)&local, sizeof local);
+}
+
+static int check_relay_source(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int rc, saved;
+    if (fd < 0) return -1;
+    rc = bind_relay_source(fd);
+    saved = errno;
+    close(fd);
+    errno = saved;
+    return rc;
+}
+
 /* The HTTP backend is deliberately restricted to IPv4 loopback. */
 static int dial_backend(const char* port) {
     struct addrinfo hints, *res, *a;
@@ -94,7 +138,9 @@ static int dial_backend(const char* port) {
         int code; socklen_t len = sizeof code;
         fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) continue;
-        if (!nonblock(fd)) { close(fd); fd = -1; continue; }
+        if (!nonblock(fd) || bind_relay_source(fd) < 0) {
+            close(fd); fd = -1; continue;
+        }
         err = connect(fd, a->ai_addr, a->ai_addrlen);
         if (err == 0 || (err < 0 && errno == EINPROGRESS &&
             wait_for(fd, POLLOUT) && getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &len) == 0 && code == 0))
@@ -205,6 +251,7 @@ int main(int argc, char** argv) {
     const char *configfile = NULL;
     SSL_CTX* ctx;
     struct sigaction sa;
+    int wake[2] = {-1, -1};
     while ((opt = getopt(argc, argv, "C:K:p:b:l:u:f:h")) != -1) {
         switch (opt) {
         case 'f': configfile = optarg; break;
@@ -264,15 +311,57 @@ int main(int argc, char** argv) {
         fprintf(stderr, "TLS frontend: cannot switch users without root privileges\n");
         close(fd); goto done;
     }
-    memset(&sa, 0, sizeof sa); sa.sa_handler = reap; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART;
-    sigaction(SIGCHLD, &sa, NULL);
-    fprintf(stderr, "TLS frontend listening on %s:%s, HTTP backend 127.0.0.1:%s\n", host, port, backend_port);
+    if (check_relay_source() < 0) {
+        fprintf(stderr, "TLS frontend: cannot bind reserved loopback source "
+                THTTPD_TLS_RELAY_SOURCE ": %s\n", strerror(errno));
+        close(fd); goto done;
+    }
+    if (!nonblock(fd) || pipe(wake) < 0 ||
+        !nonblock(wake[0]) || !nonblock(wake[1])) {
+        perror("TLS child notification setup"); close(fd); goto done;
+    }
+    child_notify_fd = wake[1];
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = notify_child_exit;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    if (sigaction(SIGCHLD, &sa, NULL) < 0) {
+        perror("sigaction SIGCHLD"); close(fd); goto done;
+    }
+    fprintf(stderr, "TLS frontend listening on %s:%s, HTTP backend 127.0.0.1:%s "
+            "(relay peer " THTTPD_TLS_RELAY_SOURCE ")\n",
+            host, port, backend_port);
     for (;;) {
+        struct pollfd ready[2] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
         struct sockaddr_storage peer; socklen_t peer_len = sizeof peer;
         char ip[64] = "";
-        int client = accept(fd, (struct sockaddr*)&peer, &peer_len);
+        int client, result;
         pid_t pid;
-        if (client < 0) { if (errno == EINTR) continue; perror("accept"); break; }
+
+        result = poll(ready, 2, -1);
+        if (result < 0) {
+            if (errno == EINTR) continue;
+            perror("TLS listener poll"); break;
+        }
+        if (ready[1].revents & POLLIN) {
+            char buffer[128];
+            while (read(wake[0], buffer, sizeof buffer) > 0) {}
+            reap_children();
+        }
+        if (ready[0].revents & (POLLERR | POLLHUP | POLLNVAL) ||
+            ready[1].revents & (POLLERR | POLLHUP | POLLNVAL))
+            break;
+        if (!(ready[0].revents & POLLIN))
+            continue;
+        client = accept(fd, (struct sockaddr*)&peer, &peer_len);
+        if (client < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            perror("accept"); break;
+        }
+        /* An exit may have arrived after poll returned. Reap again before
+         * evaluating caps; no child-table writes occur in the signal handler. */
+        reap_children();
 #if DDOS_ENABLED
         if (peer.ss_family == AF_INET)
             inet_ntop(AF_INET, &((struct sockaddr_in*)&peer)->sin_addr, ip, sizeof ip);
@@ -280,21 +369,30 @@ int main(int argc, char** argv) {
             inet_ntop(AF_INET6, &((struct sockaddr_in6*)&peer)->sin6_addr, ip, sizeof ip);
         if (!ip[0] || !allow_ip(ip, time(NULL))) {
             fprintf(stderr, "TLS frontend: rate-limited connection from %s\n", ip);
-            close(client); continue;
+            close(client);
+            continue;
         }
 #endif
         if (children >= MAX_CHILDREN
 #if DDOS_ENABLED
             || (cfg_ddos_enabled && children >= DDOS_MAX_TOTAL_CONNECTIONS)
 #endif
-            ) { close(client); continue; }
+            ) {
+            close(client);
+            continue;
+        }
         pid = fork();
-        if (pid < 0) { perror("fork"); close(client); continue; }
+        if (pid < 0) {
+            perror("fork"); close(client);
+            continue;
+        }
         if (pid == 0) {
             SSL* ssl;
             int backend;
             close(fd);
             signal(SIGCHLD, SIG_DFL);
+            close(wake[0]);
+            close(wake[1]);
             if (!nonblock(client)) _exit(1);
             ssl = SSL_new(ctx);
             if (!ssl) _exit(1);
@@ -319,6 +417,10 @@ int main(int argc, char** argv) {
     }
     close(fd);
 done:
+    signal(SIGCHLD, SIG_DFL);
+    child_notify_fd = -1;
+    if (wake[0] >= 0) close(wake[0]);
+    if (wake[1] >= 0) close(wake[1]);
     SSL_CTX_free(ctx);
     return rc;
 }

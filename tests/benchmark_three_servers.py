@@ -156,8 +156,11 @@ def main():
                     order = SERVERS if round_index % 2 == 0 else tuple(reversed(SERVERS))
                     for name in order:
                         port = free_port()
-                        subdir = root / f"{name}-{port}"
-                        subdir.mkdir()
+                        # Ephemeral port numbers can be reused in later rounds.
+                        # Give each server invocation its own isolated workspace.
+                        subdir = pathlib.Path(tempfile.mkdtemp(
+                            prefix=f"{name}-{port}-", dir=root))
+                        subdir.chmod(0o755)
                         command = server_config(name, subdir, www, port, args.lwan, mode)
                         print(f"START {name} size={size} mode={mode} "
                               f"round={round_index + 1}", flush=True)
