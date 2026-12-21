@@ -13,6 +13,17 @@ changes remain in their own section.
     conditional requests, HEAD and HTTP/1.1 connection accounting.
   - Add large-range, concurrent pinned-cache, body and truncation tests.
 
+2026-12-21  Security review hardening
+  - Apply the WordPress media-directory execution policy to normalized,
+    symlink-expanded PHP paths and directory indexes.
+  - HTML-escape directory listing labels and symlink targets and add CSP.
+  - Escape combined log fields without truncating escape sequences.
+  - Reserve a distinct untrusted backend peer for the transparent TLS
+    frontend, preventing forwarded-IP attribution spoofing.
+  - Restore worker signals and logging state after restart; move TLS
+    child reaping into the parent event loop.
+  - Add HTTP and TLS regression tests to GCC, Clang and sanitizer CI.
+
 2026-12-14  Document merged opt-in TCP_DEFER_ACCEPT in the manual
   - Expand README build, revert, runtime verification and restart instructions.
   - Clarify Linux-only fallback, kernel timeout semantics, performance caveats

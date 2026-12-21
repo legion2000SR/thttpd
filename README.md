@@ -210,7 +210,7 @@ The daemon normally reads `/etc/thttpd/thttpd.conf`, falling back to `./thttpd.c
 
 Static GET/HEAD supports modification-date and ETag conditional requests, byte ranges, MIME types and optional bandwidth throttling. ETags are based on file metadata (inode, size, modification time), **not** cryptographic content hashes. `If-None-Match` takes precedence over date conditions. Native responses include `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`; encoded responses include `Vary: Accept-Encoding`.
 
-Keep-alive is deliberately limited: validated static GET/HEAD with known `Content-Length` can reuse HTTP/1.1 connections. CGI/PHP, errors, directory listings, HTTP/1.0, requests with bodies and coalesced pipelined requests close. **Full HTTP pipelining is not supported.** The supplied default welcome page uses a black background and white text; changing it affects only the site document root where you install it.
+Keep-alive is deliberately limited: validated static GET/HEAD with known `Content-Length` can reuse HTTP/1.1 connections. CGI/PHP, errors, directory listings, HTTP/1.0, requests with bodies and coalesced pipelined requests close. **Full HTTP pipelining is not supported.** Generated directory listings HTML-escape path labels, names and symlink targets, percent-encode link paths, and send a restrictive Content-Security-Policy; user-authored HTML files retain their own policies. The supplied default welcome page uses a black background and white text; changing it affects only the site document root where you install it.
 
 ## 6. Virtual hosts and error pages
 
@@ -270,7 +270,7 @@ php_fpm_socket=/run/php/php-fpm.sock
 # php_fpm_document_root=/var/www  # only for the external-FPM/chroot mapping
 ```
 
-Missing, eligible paths are rewritten to the **current host's** `index.php`, preserving `REQUEST_URI` and the query string. Existing files and directories, hidden/restricted paths and explicit PHP script names are not rewritten. PHP execution in WordPress `wp-content/uploads/` and `wp-content/cache/` is denied in WordPress mode. The implementation has passed CI tests with real PHP-FPM and a full WordPress/MariaDB installation, but that does **not** certify every plugin, upgrade path, or production security configuration. Run application-specific acceptance and security tests before public exposure.
+Missing, eligible paths are rewritten to the **current host's** `index.php`, preserving `REQUEST_URI` and the query string. Existing files and directories, hidden/restricted paths and explicit PHP script names are not rewritten. PHP execution and PHP-like source delivery in WordPress `wp-content/uploads/` and `wp-content/cache/` are denied in WordPress mode, including normalized paths, directory indexes and symlink aliases. WordPress mode always resolves symlinks for this policy, even if the chroot optimisation would otherwise skip expansion. Keep uploads and cache isolated from the executable web tree; do not permit untrusted users to create hard links or write executable content outside these directories. The implementation has passed CI tests with real PHP-FPM and a full WordPress/MariaDB installation, but that does **not** certify every plugin, upgrade path, or production security configuration. Run application-specific acceptance and security tests before public exposure.
 
 ## 8. TLS and reverse proxies
 
@@ -290,7 +290,7 @@ tls_listen=::
 tls_user=thttpd
 ```
 
-Start the HTTP daemon first, then `./thttpd-tls -f /etc/thttpd/thttpd.conf`. Protect the private key, test the frontend and keep the backend inaccessible from the public Internet. The frontend does not provide ACME certificate issuance, HTTP/2, SNI certificate selection or automatic HTTPS-aware CGI variables. For Internet-facing sites, a separately maintained HTTPS reverse proxy is generally preferable.
+Start the HTTP daemon first, then `./thttpd-tls -f /etc/thttpd/thttpd.conf`. Protect the private key, test the frontend and keep the backend inaccessible from the public Internet. The frontend does not provide ACME certificate issuance, HTTP/2, SNI certificate selection or automatic HTTPS-aware CGI variables. The frontend is a transparent byte relay, not an HTTP-aware proxy. It binds every backend connection to the reserved loopback source `127.0.0.2`, which the main daemon never trusts for X-Forwarded-For attribution, even if the configured trusted-proxy CIDR includes it. Upgrade both binaries together and restart them; the frontend fails closed if its reserved source cannot be bound (non-Linux hosts may require a loopback alias). Backend logs identify this relay peer, not the remote TLS client. Do not use this reserved source for HTTP-aware reverse proxies. For Internet-facing sites, a separately maintained HTTPS reverse proxy is generally preferable.
 
 Behind a proxy you administer:
 
@@ -340,7 +340,7 @@ The stable master starts a fresh worker generation using the new complete config
 
 Other operational signals: `SIGUSR1` requests graceful drain; `SIGUSR2` requests a statistics snapshot. In multiworker mode, signal the supervisor. The older standalone in-worker SIGHUP path supports limited log/stat settings, not the managed full-generation reload.
 
-Access logs support `log_format=combined` or `json`; `stats_format=text` or `json` controls syslog snapshots. Set `logfile` for file logging and optionally `log_rotate_size=100` and `log_rotate_keep=5` for built-in size-based rotation. Ensure log directories are writable by the intended process, and review retention and request metadata for privacy.
+Access logs support `log_format=combined` or `json`; combined logs escape quotes, backslashes, controls and non-printable bytes (using backslash and hex escapes) in user-controlled fields, preserving the normal field structure. Update any log parser that assumes fields never contain escape sequences. `stats_format=text` or `json` controls syslog snapshots. Set `logfile` for file logging and optionally `log_rotate_size=100` and `log_rotate_keep=5` for built-in size-based rotation. Ensure log directories are writable by the intended process, and review retention and request metadata for privacy.
 
 For private aggregate metrics:
 

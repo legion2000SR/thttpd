@@ -16,6 +16,10 @@
 #define THTTPD_DEFAULT_VHOST 0
 #define THTTPD_DEFAULT_DEBUG 0
 
+/* A transparent TLS relay never sanitizes HTTP headers. Reserve a distinct
+ * loopback source for its backend connections; never trust XFF from it. */
+#define THTTPD_TLS_RELAY_SOURCE "127.0.0.2"
+
 /* DDoS and PHP runtime options live in thttpd.conf. */
 #include "runtime_settings.h"
 #endif

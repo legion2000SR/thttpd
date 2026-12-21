@@ -49,6 +49,10 @@ static void xff_apply(httpd_conn *hc, const char *header) {
     if(!cfg_xff_enabled || !header || !*header || hc->forwarded_ip_valid)return;
     len=strlen(header); if(len>4096)return;
     snprintf(peer,sizeof(peer),"%s",httpd_ntoa(&hc->client_addr));
+    /* The bundled TLS frontend is not an HTTP-aware proxy. Reject every
+     * forwarded address from its reserved transport peer, before consulting
+     * administrator CIDRs (including an overly broad loopback CIDR). */
+    if (xff_cidr_match(peer, THTTPD_TLS_RELAY_SOURCE)) return;
     if(!xff_is_trusted(peer))return;
     memcpy(chain,header,len+1);end=len;
     while(end) {

@@ -1427,7 +1427,27 @@ int main(int argc, char** argv) {
                             syslog(LOG_CRIT, "worker restart limit exceeded; stopping");
                             shutting_down = 1;
                         } else {
-                            pid_t child = fork();
+                            pid_t child;
+                            sigset_t worker_signals, saved_signals;
+                            /* A replacement inherits supervisor dispositions.
+                             * Block those signals across fork until the child
+                             * has restored the worker handlers. */
+                            sigemptyset(&worker_signals);
+                            sigaddset(&worker_signals, SIGHUP);
+                            sigaddset(&worker_signals, SIGTERM);
+                            sigaddset(&worker_signals, SIGINT);
+                            sigaddset(&worker_signals, SIGCHLD);
+                            sigaddset(&worker_signals, SIGUSR1);
+                            sigaddset(&worker_signals, SIGUSR2);
+                            sigaddset(&worker_signals, SIGALRM);
+                            sigaddset(&worker_signals, SIGWINCH);
+                            if (sigprocmask(SIG_BLOCK, &worker_signals,
+                                            &saved_signals) < 0) {
+                                syslog(LOG_CRIT, "could not block worker signals - %m");
+                                shutting_down = 1;
+                                break;
+                            }
+                            child = fork();
                             if (child == 0) {
                                 worker_slot = i;
                                 if (metrics_fd >= 0) { (void)close(metrics_fd); metrics_fd = -1; }
@@ -1436,12 +1456,24 @@ int main(int argc, char** argv) {
                                 signal(SIGTERM, handle_term);
                                 signal(SIGINT, handle_term);
                                 signal(SIGCHLD, handle_chld);
+                                signal(SIGHUP, handle_hup);
                                 signal(SIGALRM, handle_alrm);
                                 signal(SIGUSR1, handle_usr1);
                                 signal(SIGUSR2, handle_usr2);
+                                signal(SIGWINCH, SIG_DFL);
+                                httpd_set_structured_logs(structured_access_logs);
+                                /* The supervisor may hold an old logfile fd
+                                 * after rotation. Reopen in the worker loop. */
+                                got_hup = 1;
+                                if (sigprocmask(SIG_SETMASK, &saved_signals, NULL) < 0)
+                                    _exit(1);
                                 (void) alarm(OCCASIONAL_TIME * 3);
                                 if (fdwatch_after_fork() < 0) _exit(1);
                                 goto worker_event_loop;
+                            }
+                            if (sigprocmask(SIG_SETMASK, &saved_signals, NULL) < 0) {
+                                syslog(LOG_CRIT, "could not restore supervisor signals - %m");
+                                shutting_down = 1;
                             }
                             if (child > 0) {
                                 children[i] = child;
